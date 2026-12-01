@@ -951,6 +951,7 @@ RE::hkVector4 Steer(RE::bhkCharacterController* controller, const RE::hkVector4&
     if (controller != s.controller || !g_settings.enabled || !g_settings.driveCapsule) return native;
     std::lock_guard lock(s.mutex);
     if (s.controller != controller || !s.haveFrame || s.modelPerHavok <= 0 || GetTickCount64() - s.lastTick > 200) return native;
+    if (!s.walker.owning()) return native;  // the game's body moves as the game moves it
     Vec2 drive = s.walker.velocity(s.clock) + (s.walker.sample(s.clock).rootXZ() - s.capsule) * 4.0f;
     if (!std::isfinite(drive.x) || !std::isfinite(drive.z)) return native;
     if (drive.length() > 8.5f) drive = drive * (8.5f / drive.length());
