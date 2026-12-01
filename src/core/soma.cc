@@ -76,15 +76,21 @@ void solveLeg(Pose* pose, int side, Vec3 target) {
     const float upper = offsetOf(b).length(), lower = offsetOf(c).length();
     const Vec3 reach = target - hip;
     // Never fully straight: a locked knee pops and reads as hyperextension.
-    const float distance = std::clamp(reach.length(), std::fabs(upper - lower) + 1e-3f, (upper + lower) * 0.995f);
+    const float distance = std::clamp(reach.length(), std::fabs(upper - lower) + 1e-3f, (upper + lower) * 0.9985f);
     const Vec3 axis = reach.normalized();
-    Vec3 pole = (p[b] - hip) - axis * (p[b] - hip).dot(axis);
-    if (pole.length() < 1e-3f * upper) {
-        // A straight leg: bend toward where the hips face.
-        const float heading = headingOf(p);
-        const Vec3 forward{std::sin(heading), 0, std::cos(heading)};
-        pole = forward - axis * forward.dot(axis);
-    }
+    // The knee keeps bending the way it bends now. A nearly straight leg has
+    // no way of its own to speak of, so it is leant toward where the hips
+    // face: a knee must never fold backward.
+    const float heading = headingOf(p);
+    const Vec3 forward{std::sin(heading), 0, std::cos(heading)};
+    // The bend is read against the leg's own hip-to-ankle line and carried
+    // round with that line to its new direction.
+    const Vec3 line = (p[c] - hip).normalized();
+    Vec3 bend = (p[b] - hip) - line * (p[b] - hip).dot(line);
+    bend = bend + (forward - line * forward.dot(line)) * (0.04f * upper);
+    Vec3 pole = Quat::between(line, axis).rotate(bend);
+    pole = pole - axis * pole.dot(axis);
+    if (pole.length() < 1e-4f * upper) pole = Vec3{0, 1, 0} - axis * axis.y;
     pole = pole.normalized();
     const float along = (upper * upper - lower * lower + distance * distance) / (2 * distance);
     const float out = std::sqrt(std::max(upper * upper - along * along, 0.0f));

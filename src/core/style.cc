@@ -46,7 +46,7 @@ Pose Stylist::apply(const Pose& input, Vec2 velocity, float dt, const StyleTunin
     for (int side = 0; side < 2; ++side) {
         Vec3 step = ankles[side] - lastAnkle_[side];
         step.y = 0;
-        const float room = 0.6f * step.length() + 0.02f * dt;
+        const float room = 0.6f * step.length();
         inward_[side] += std::clamp(track - inward_[side], -room, room);
         lastAnkle_[side] = ankles[side];
     }

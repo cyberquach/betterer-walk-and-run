@@ -60,11 +60,27 @@ Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, 
         started_ = true;
     }
     springTo(&hips_, &hipsRate_, hips, 0.12f, dt);
-    Pose pose = input;
-    pose.root.y += hips_;
     for (int side = 0; side < 2; ++side) {
         springTo(&foot_[side], &footRate_[side], wanted[side], 0.05f, dt);
         springTo(&pitch_[side], &pitchRate_[side], tilt[side], 0.06f, dt);
+    }
+    // Never higher than both legs can reach down from: a foot that cannot
+    // reach its ground hangs in the air above it.
+    float lift = hips_;
+    for (int side = 0; side < 2; ++side) {
+        const int thigh = side ? kRightLeg : kLeftLeg;
+        const float length = (offsetOf(thigh + 1).length() + offsetOf(thigh + 2).length()) * 0.99f;
+        Vec3 across = before[thigh + 2] - before[thigh];
+        const float drop = -across.y;
+        across.y = 0;
+        const float reach = std::sqrt(std::max(length * length - across.dot(across), 0.0f));
+        // The model's own pose is taken as reachable even where it is stretched.
+        lift = std::min(lift, std::max(reach - drop, 0.0f) + foot_[side]);
+    }
+    hipsApplied_ = lift;
+    Pose pose = input;
+    pose.root.y += lift;
+    for (int side = 0; side < 2; ++side) {
         const int foot = side ? kRightFoot : kLeftFoot;
         const Quat lie = Quat::axisAngle(left, -pitch_[side]);
         pose.rot[foot] = (lie * pose.rot[foot]).normalized();

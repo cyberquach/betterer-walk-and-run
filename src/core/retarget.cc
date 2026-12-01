@@ -50,7 +50,7 @@ void solveLeg(Xform* g, int a, int b, int c, Vec3 target, Vec3 bend) {
     const float upper = (g[b].pos - hip).length(), lower = (g[c].pos - g[b].pos).length();
     Vec3 reach = target - hip;
     // Never fully straight: a locked knee pops and reads as hyperextension.
-    const float distance = std::clamp(reach.length(), std::fabs(upper - lower) + 1e-3f, (upper + lower) * 0.995f);
+    const float distance = std::clamp(reach.length(), std::fabs(upper - lower) + 1e-3f, (upper + lower) * 0.9985f);
     const Vec3 axis = reach.normalized();
     // Bend toward the generated knee; fall back to the transferred pose, then
     // to straight ahead, when the generated leg is itself straight.

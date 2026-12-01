@@ -28,7 +28,7 @@ public:
     // re-solves the legs. `strength` 0 leaves the pose alone.
     Pose apply(const Pose& pose, const FootHeights& heights, float dt, float strength);
 
-    float hipOffset() const { return hips_; }
+    float hipOffset() const { return hipsApplied_; }
     float footOffset(int side) const { return foot_[side]; }
     float footPitch(int side) const { return pitch_[side]; }
 
@@ -36,7 +36,7 @@ private:
     bool started_ = false;
     float foot_[2] = {0, 0}, footRate_[2] = {0, 0};
     float pitch_[2] = {0, 0}, pitchRate_[2] = {0, 0};
-    float hips_ = 0, hipsRate_ = 0;
+    float hips_ = 0, hipsRate_ = 0, hipsApplied_ = 0;
 };
 
 // Estimates the slope of the ground from the heights the capsule passes
