@@ -1,0 +1,128 @@
+// The walk controller: turns movement input into a stream of generated poses.
+//
+// It works the way NVIDIA's MotionBricks Scene Preview does. The input is
+// smoothed by a spring into a wanted velocity; a target is placed a
+// second ahead along that velocity; the model generates the motion from the
+// last four poses shown to that target; and before the generated clip runs
+// out, or as soon as the input has changed enough, the next one is generated
+// from wherever the body then is.
+//
+// Generation runs on another thread and takes time, so a request is made for
+// a moment slightly in the future: its context is what the current clip will
+// show then, and the new clip takes over exactly at that moment.
+#pragma once
+#include <deque>
+
+#include "iw/model.h"
+
+namespace iw {
+
+struct Tuning {
+    float forwardSpeed = 1.3f;   // metres per second asked for
+    float backSpeed = 0.9f;
+    float strafeSpeed = 1.0f;
+    float horizon = 1.0f;        // seconds ahead the target is placed
+    float velocityHalflife = 0.2f;
+    int earlyFrames = 10;        // frames before a clip's end at which the next takes over
+    int minTokens = 8, maxTokens = 14;
+    float standSeconds = 4.0f;   // hand back to the game after standing this long; 0 never
+    float maxLead = 0.45f;       // longest model delay planned for, seconds
+};
+
+struct Input {
+    Vec2 move;         // x to the character's right, z forward, each -1..1
+    float facing = 0;  // model heading the character should face
+    bool active = false;
+};
+
+struct Request {
+    std::uint64_t id = 0;
+    Tensors tensors;
+    Alignment alignment;
+    std::array<Pose, kContext> context;
+    double start = 0;  // when the generated clip begins: the time of the last context pose
+    double asked = 0;
+    Vec2 shift;        // total leash shift when asked
+    Vec2 velocity;     // what the clip is generated for
+    float facing = 0;
+    int gait = -1;     // which pace it was generated with, -1 while the input was still changing
+    bool first = false;
+};
+
+class Walker {
+public:
+    enum class State { Native, Pending, Owning };
+    Tuning tuning;
+
+    void reset();
+    // The pose the game shows while the body is its own; the first clip continues it.
+    void observeNative(double now, const Pose& pose);
+    void setInput(const Input& input) { input_ = input; }
+    // Once per frame, after setInput.
+    void update(double now);
+    bool makeRequest(double now, Request* request);
+    // `motions` is the model's [64][366] output. May be called from another
+    // thread as long as calls into this object are serialised.
+    void deliver(const Request& request, const float* motions, int tokens, double now);
+    void failed(const Request& request, double now);
+    void release(const char* why);
+    // Moves everything generated so far; keeps the body near the capsule.
+    void shift(Vec2 by);
+
+    State state() const { return state_; }
+    bool owning() const { return state_ == State::Owning; }
+    Pose sample(double time) const;
+    Contacts contacts(double time) const;
+    Vec2 velocity(double time) const;
+
+    // For the status page and the log.
+    struct Stats {
+        std::uint64_t generations = 0, rejected = 0, late = 0, takeovers = 0;
+        int tokens = 0, frames = 0;
+        float latency = 0;     // seconds from request to delivery, smoothed
+        float lead = 0;        // seconds ahead the last request was made for
+        float remaining = 0;   // seconds of clip left
+        float asked = 0;       // speed wanted, m/s
+        float generated = 0;   // speed of the clip now playing, m/s
+        float pace[3] = {1, 1, 1};  // forward, backward, sideways: how far ahead targets are set to get the speed asked
+        float turnRate = 0;    // radians per second the facing is turning at
+    };
+    const Stats& stats() const { return stats_; }
+    const char* lastRelease() const { return lastRelease_; }
+    const char* waiting() const { return waiting_; }
+    // Bumped whenever the source of the pose changes; the caller blends over it.
+    std::uint32_t spliceSerial() const { return splice_; }
+    // The velocity the next clip would be generated for.
+    Vec2 wantedVelocity() const;
+
+private:
+    struct Clip {
+        double start = 0;  // time of frames[0]
+        std::vector<Pose> frames;
+        std::vector<Contacts> contacts;
+        Vec2 velocity;
+        float facing = 0;
+        bool valid() const { return frames.size() >= 2; }
+        double end() const { return start + (static_cast<double>(frames.size()) - 1) * kDt; }
+        Pose sample(double time) const;
+    };
+    Vec2 inputVelocity() const;
+    bool history(double now, Pose* context) const;
+    void fill(double now, double start, const Pose* context, bool first, Request* request);
+
+    State state_ = State::Native;
+    Input input_;
+    Clip clip_, queued_;
+    std::deque<std::pair<double, Pose>> native_;
+    float velocityX_ = 0, velocityZ_ = 0, accelX_ = 0, accelZ_ = 0;
+    float pace_[3] = {0.97f, 1.25f, 1.25f}, lastFacing_ = 0, turnRate_ = 0;
+    double last_ = -1, requested_ = -1e9, stoodSince_ = -1, pendingSince_ = 0;
+    std::uint64_t nextId_ = 1, pending_ = 0;
+    Vec2 shift_;
+    std::uint32_t splice_ = 0;
+    Stats stats_;
+    const char* lastRelease_ = "";
+    const char* waiting_ = "";
+};
+
+}  // namespace iw

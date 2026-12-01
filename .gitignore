@@ -1,0 +1,7 @@
+build/
+dist/
+.venv/
+models/*.onnx
+__pycache__/
+*.pyc
+out/
