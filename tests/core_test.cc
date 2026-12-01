@@ -480,6 +480,9 @@ void carriage() {
     const Positions before = positionsOf(stand);
     Posture posture;
     PostureTuning tuning;
+    tuning.slope = 2.0f;
+    tuning.lean = 10.0f;
+    tuning.legsApart = 0;
     PostureInput input;
     input.crouch = true;
     Pose crouched = stand;

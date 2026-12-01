@@ -115,9 +115,10 @@ int check(Runtime& runtime, const char* in, const char* outPath) {
 
 int main(int argc, char** argv) {
     if (argc < 3) return std::printf("usage: sim MODEL.onnx LIBONNXRUNTIME [options]\n"), 2;
-    float latency = 0.02f, styleAmount = 1.0f, fps = 60, runSpeed = 3.7f;
+    float latency = 0.02f, styleAmount = 0.0f, fps = 60, runSpeed = 4.2f;
     bool crouch = false, hunched = false, always = false, crouchClips = false;
     Tuning walker0;
+    PostureTuning carriage;
     std::string ground = "flat", script = "tour", dump, targetFile;
     float walkSpeed = 0;
     const char *checkIn = nullptr, *checkOut = nullptr;
@@ -131,6 +132,8 @@ int main(int argc, char** argv) {
         else if (a == "--run-speed") runSpeed = std::stof(next());
         else if (a == "--crouch") crouch = true;
         else if (a == "--crouch-clips") crouchClips = true;
+        else if (a == "--apart") carriage.legsApart = std::stof(next());
+        else if (a == "--arms") { carriage.runArms = std::stof(next()); carriage.sneakArms = std::stof(next()); }
         else if (a == "--hunched") hunched = true;
         else if (a == "--always") always = true;
         else if (a == "--accel") { walker0.accelHalflife = std::stof(next()); walker0.decelHalflife = walker0.accelHalflife * 0.67f; }
@@ -166,7 +169,6 @@ int main(int argc, char** argv) {
     Stylist stylist;
     FootGround feet;
     Posture posture;
-    PostureTuning carriage;
     const Tuning walking;
     float handMiss = -1, reachLow = 9, reachSlide = 0;
     int reachHand = 1;
@@ -270,6 +272,7 @@ int main(int argc, char** argv) {
                 PostureInput carry;
                 carry.velocity = walker.velocity(now);
                 carry.crouch = (crouch || sneaking) && !crouchClips;
+                carry.crouched = crouchClips && sneaking;
                 if (carry.velocity.length() > 0.05f) {
                     const Vec2 way = carry.velocity.normalized();
                     carry.slope = (terrain(ground == "stairs" ? "flat" : ground, capsule + way * 0.5f) - terrain(ground == "stairs" ? "flat" : ground, capsule - way * 0.5f)) * std::min(carry.velocity.length() / 0.5f, 1.0f);

@@ -39,6 +39,9 @@ Pose Posture::apply(const Pose& input, const PostureInput& in, float dt, const P
     if (!started_) {
         slope_ = slope;
         crouch_ = in.crouch ? 1.0f : 0.0f;
+        arms_ = in.crouched ? tuning.sneakArms : 1.0f;
+        apart_ = {tuning.legsApart, tuning.legsApart};
+        lastAnkle_ = {ankles[0], ankles[1]};
         moving_ = moving;
         weight_ = weight;
         stride_ = stride;
@@ -76,9 +79,40 @@ Pose Posture::apply(const Pose& input, const PostureInput& in, float dt, const P
     bend = bend + forward * (tuning.shoulderTilt * weight_ * gait * kRadians);
     bendBack(&pose, bend, 0.85f, 0.45f);
 
-    // Feet stay where the walk put them.
-    for (int side = 0; side < 2; ++side) solveLeg(&pose, side, ankles[side]);
+    // The arms: a run's and a sneak's are carried as bent as asked, a walk's
+    // as the model has them. Eased, so going into a run or a sneak they open
+    // or close with it.
+    const float running = std::clamp((speed - 1.6f) / 1.0f, 0.0f, 1.0f);
+    const float arms = in.crouched ? tuning.sneakArms : lerp(1.0f, tuning.runArms, running);
+    arms_ = arms + (arms_ - arms) * decay(dt, 0.15f);
+    bendElbows(&pose, arms_);
+
+    // Feet stay where the walk put them, each a fixed way out from the
+    // midline. Fixed, a planted foot cannot slide by it; when the distance is
+    // changed it follows only as fast as the foot is moving anyway.
+    for (int side = 0; side < 2; ++side) {
+        Vec3 step = ankles[side] - lastAnkle_[side];
+        step.y = 0;
+        const float room = 0.6f * step.length();
+        apart_[side] += std::clamp(tuning.legsApart - apart_[side], -room, room);
+        lastAnkle_[side] = ankles[side];
+        solveLeg(&pose, side, ankles[side] + left * (side ? -apart_[side] : apart_[side]));
+    }
     return pose;
+}
+
+void bendElbows(Pose* pose, float share) {
+    if (std::fabs(share - 1.0f) < 1e-3f) return;
+    const Pose& stand = standPose();
+    for (int upper : {kLeftArm, kRightArm}) {
+        const int fore = upper + 1;
+        // The forearm against the upper arm, and how far that is from a stand's.
+        const Quat rest = stand.rot[upper].conj() * stand.rot[fore];
+        const Quat bent = rest.conj() * (pose->rot[upper].conj() * pose->rot[fore]);
+        const Quat wanted = pose->rot[upper] * rest * fromRotVec(toRotVec(bent.normalized()) * share);
+        const Quat fix = wanted * pose->rot[fore].conj();
+        for (int j = fore; j <= fore + 3; ++j) pose->rot[j] = (fix * pose->rot[j]).normalized();
+    }
 }
 
 void solveArm(Pose* pose, int side, Vec3 target) {

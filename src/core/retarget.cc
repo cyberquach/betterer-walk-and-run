@@ -231,9 +231,14 @@ bool fromModel(const Rig& rig, const Pose& pose, Xform* local) {
         const int a = rig.bones[thighJoint], b = rig.bones[thighJoint + 1], c = rig.bones[thighJoint + 2];
         const int toe = rig.bones[thighJoint + 3];
         const Quat toeRotation = toe >= 0 ? current[toe].rot : Quat{};
-        const Vec3 leg = modelToSkyrim(positions[thighJoint + 2] - positions[thighJoint]) * toUnits;
+        // The ankle is put where the model has it from the middle of the
+        // hips, not from its own hip joint: on a skeleton whose hip joints
+        // sit closer together than the model's the feet would otherwise
+        // come in by the difference, and the legs pass through each other.
+        const Vec3 hipsNow = (current[thighs[0]].pos + current[thighs[1]].pos) * 0.5f;
+        const Vec3 ankle = hipsNow + modelToSkyrim(positions[thighJoint + 2] - modelHips) * toUnits;
         const Vec3 bend = modelToSkyrim(positions[thighJoint + 1] - positions[thighJoint]);
-        solveLeg(current.data(), a, b, c, current[a].pos + leg, bend);
+        solveLeg(current.data(), a, b, c, ankle, bend);
         local[a].rot = (current[rig.parents[a]].rot.conj() * current[a].rot).normalized();
         local[b].rot = (current[rig.parents[b]].rot.conj() * current[b].rot).normalized();
         local[c].rot = (current[rig.parents[c]].rot.conj() * current[c].rot).normalized();

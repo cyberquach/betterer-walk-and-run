@@ -40,9 +40,9 @@ struct Settings {
     bool clipTargets = true;     // steer by the demo's own target poses, when they are installed
     bool sneakClips = true;      // and sneak by its crouched ones, instead of lowering the walk
     bool pickUp = true;          // reach down for things picked up
-    float runSpeed = 3.7f;       // metres per second when the game is in run mode
+    float runSpeed = 4.2f;       // metres per second when the game is in run mode
     float sneakPace = 1.0f;      // sneaking speed as a share of walking speed
-    float blendSeconds = 0.2f;
+    float blendSeconds = 0.35f;
     float ground = 1.0f;  // how much of the measured ground the feet and hips follow
     bool useDirectML = true;
     bool allowCpu = true;
@@ -93,6 +93,9 @@ void LoadSettings() {
     s.posture.slope = ReadFloat(L"SlopeEffort", s.posture.slope, 0.0f, 2.0f);
     s.posture.crouchDepth = ReadFloat(L"SneakDepth", s.posture.crouchDepth, 0.05f, 0.35f);
     s.posture.crouchLean = ReadFloat(L"SneakLean", s.posture.crouchLean, 0.0f, 45.0f);
+    s.posture.legsApart = ReadFloat(L"LegsApart", s.posture.legsApart, 0.0f, 0.08f);
+    s.posture.runArms = ReadFloat(L"RunArmBend", s.posture.runArms, 0.0f, 1.5f);
+    s.posture.sneakArms = ReadFloat(L"SneakArmBend", s.posture.sneakArms, 0.0f, 1.5f);
     s.blendSeconds = ReadFloat(L"BlendSeconds", s.blendSeconds, 0.05f, 1.0f);
     s.ground = ReadFloat(L"GroundAdapt", s.ground, 0.0f, 1.5f);
     s.useDirectML = ReadInt(L"UseDirectML", 1) != 0;
@@ -799,6 +802,7 @@ Pose Shown(State& s, double now, float dt, bool continuous) {
     PostureInput carry;
     carry.velocity = velocity;
     carry.crouch = s.sneaking && !s.crouchClips;
+    carry.crouched = s.crouchClips;
     // The slope as the body meets it: along the way it is going.
     if (const float speed = velocity.length(); speed > 0.05f)
         carry.slope = s.slope.gradient().dot(velocity) / speed * std::min(speed / 0.5f, 1.0f);
@@ -1221,6 +1225,9 @@ void __stdcall RenderSettings() {
     g_gui.sliderFloat("Shoulders turn against the hips (degrees)", &s.posture.shoulderTurn, 0.0f, 10.0f, "%.1f", 0);
     g_gui.sliderFloat("Shoulders dip toward the standing leg (degrees)", &s.posture.shoulderTilt, 0.0f, 5.0f, "%.1f", 0);
     g_gui.sliderFloat("Effort on slopes: lean, bent knees, slower (0 off)", &s.posture.slope, 0.0f, 2.0f, "%.2f", 0);
+    g_gui.sliderFloat("Legs kept apart: each foot out from the midline (m)", &s.posture.legsApart, 0.0f, 0.08f, "%.3f", 0);
+    g_gui.sliderFloat("Running: how bent the arms are (1 the model's, 0 straight)", &s.posture.runArms, 0.0f, 1.5f, "%.2f", 0);
+    g_gui.sliderFloat("Sneaking: how bent the arms are (1 the model's, 0 straight)", &s.posture.sneakArms, 0.0f, 1.5f, "%.2f", 0);
     g_gui.sliderFloat("Sneak: hips lowered (m)", &s.posture.crouchDepth, 0.05f, 0.35f, "%.2f", 0);
     g_gui.sliderFloat("Sneak: lean forward (degrees)", &s.posture.crouchLean, 0.0f, 45.0f, "%.0f", 0);
 
@@ -1257,6 +1264,9 @@ void __stdcall RenderSettings() {
         WriteSetting(L"ShoulderTurn", number(s.posture.shoulderTurn, 1));
         WriteSetting(L"ShoulderTilt", number(s.posture.shoulderTilt, 1));
         WriteSetting(L"SlopeEffort", number(s.posture.slope, 2));
+        WriteSetting(L"LegsApart", number(s.posture.legsApart, 3));
+        WriteSetting(L"RunArmBend", number(s.posture.runArms, 2));
+        WriteSetting(L"SneakArmBend", number(s.posture.sneakArms, 2));
         WriteSetting(L"SneakDepth", number(s.posture.crouchDepth, 2));
         WriteSetting(L"SneakLean", number(s.posture.crouchLean, 0));
         WriteSetting(L"Style", number(s.style.amount, 2));

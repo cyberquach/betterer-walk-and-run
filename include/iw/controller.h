@@ -22,16 +22,16 @@ struct Tuning {
     float forwardSpeed = 1.3f;   // metres per second asked for
     float backSpeed = 0.9f;
     float strafeSpeed = 1.0f;
-    float horizon = 1.6f;        // seconds of travel ahead the target is placed
+    float horizon = 1.0f;        // seconds of travel ahead the target is placed
     // How the wanted velocity follows the input: the speed eases up and down,
     // the direction turns, each on its own spring.
     float accelHalflife = 0.14f, decelHalflife = 0.4f;
-    float turnHalflife = 0.25f;
+    float turnHalflife = 0.2f;
     // Targets are set this share of the wanted travel ahead (the demo's
     // velocity scale): the model overshoots a little, more sideways and backward.
     float pace = 0.97f, paceAside = 0.86f;
-    int earlyFrames = 10;        // frames before a clip's end at which the next takes over
-    int minTokens = 8, maxTokens = 14;  // clip length, in tokens of four frames
+    int earlyFrames = 8;         // frames before a clip's end at which the next takes over
+    int minTokens = 8, maxTokens = 16;  // clip length, in tokens of four frames
     float standSeconds = 4.0f;   // hand back to the game after standing this long; 0 never
     float maxLead = 0.45f;       // longest model delay planned for, seconds
     // With a bank of target poses (see targets.h):

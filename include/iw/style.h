@@ -11,7 +11,7 @@
 namespace iw {
 
 struct StyleTuning {
-    float amount = 1.0f;       // 0 leaves the model's walk as it is
+    float amount = 0.0f;       // 0 leaves the model's walk as it is
     float trackWalk = 0.045f;  // metres each foot moves toward the midline while walking
     float trackStand = 0.07f;  // and while standing
     float hipDrop = 2.5f;      // degrees the pelvis drops on the swinging side
