@@ -137,13 +137,14 @@ static void walking() {
             flights.erase(flights.begin() + static_cast<std::ptrdiff_t>(i));
         }
         walker.update(now);
-        if (!walker.owning()) walker.observeNative(now, placed(standPose(), facing, capsule));
         Request request;
         if (walker.makeRequest(now, &request)) {
             Flight flight{request, {}, 0, now + 0.05};
             slide(request.tensors, &flight.motions, &flight.tokens);
             flights.push_back(std::move(flight));
         }
+        // As in the game: the pose is shown after the controller has been asked.
+        if (!walker.owning()) walker.observeNative(now, placed(standPose(), facing, capsule));
         if (walker.owning()) {
             const Pose pose = walker.sample(now);
             CHECK(finite(pose));
@@ -189,8 +190,8 @@ static void walking() {
         input.move = {0, 1};
         walker.setInput(input);
         walker.update(now);
-        walker.observeNative(now, standPose());
         if (!asked) asked = walker.makeRequest(now, &pending);
+        walker.observeNative(now, standPose());
     }
     CHECK(asked && walker.state() == Walker::State::Pending);
     walker.setInput({});
@@ -212,8 +213,8 @@ static void walking() {
         input.move = {0, 1};
         walker.setInput(input);
         walker.update(now);
-        walker.observeNative(now, standPose());
         if (!asked) asked = walker.makeRequest(now, &pending);
+        walker.observeNative(now, standPose());
     }
     slide(pending.tensors, &motions, &tokens);
     motions[20 * kMotionValues + 1] = 9;  // hips nine metres up

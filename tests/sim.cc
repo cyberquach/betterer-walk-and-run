@@ -167,12 +167,6 @@ int main(int argc, char** argv) {
                 flights.erase(flights.begin() + static_cast<std::ptrdiff_t>(i));
             }
             walker.update(now);
-            if (!walker.owning()) {
-                // The "game" shows its idle: the stand, where the capsule is.
-                walker.observeNative(now, placed(standPose(), facing, capsule));
-                stylist.reset();
-                feet.reset();
-            }
             Request request;
             if (walker.makeRequest(now, &request)) {
                 Pending flight;
@@ -183,6 +177,13 @@ int main(int argc, char** argv) {
                 ++runs;
                 flight.due = now + latency;
                 flights.push_back(std::move(flight));
+            }
+            if (!walker.owning()) {
+                // The "game" shows its idle: the stand, where the capsule is. As in the game,
+                // this comes after the controller has been asked for a request.
+                walker.observeNative(now, placed(standPose(), facing, capsule));
+                stylist.reset();
+                feet.reset();
             }
             Pose shown = walker.owning() ? walker.sample(now) : placed(standPose(), facing, capsule);
             const Pose raw = shown;

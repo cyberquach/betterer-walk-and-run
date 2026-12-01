@@ -149,11 +149,14 @@ bool Walker::makeRequest(double now, Request* request) {
             waiting_ = "no movement input";
             return false;
         }
-        if (!history(now, context.data())) {
+        // The game shows its pose after this is called each frame, so the
+        // newest pose recorded is the previous frame's: continue from there.
+        const double from = native_.empty() ? now : native_.back().first;
+        if (now - from > 0.12 || !history(from, context.data())) {
             waiting_ = "not enough of the game's own poses recorded yet";
             return false;
         }
-        fill(now, now, context.data(), true, request);
+        fill(now, from, context.data(), true, request);
         state_ = State::Pending;
         pendingSince_ = now;
         return true;

@@ -510,17 +510,23 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     }
     s.walker.update(s.clock);
     if (was && !s.walker.owning()) LogRelease(s);
+    if (!was && s.walker.owning())
+        SKSE::log::info("body taken over: first clip {} frames, model answered in {:.0f} ms", s.walker.stats().frames,
+                        s.walker.stats().latency * 1000);
     Request request;
     if (worker && s.walker.makeRequest(s.clock, &request)) worker->submit(request);
 
     std::uint64_t due = g_nextReport.load();
     if (worker && tick > due && g_nextReport.compare_exchange_strong(due, tick + 20000)) {
         const auto& w = s.walker.stats();
-        SKSE::log::info("status: walk mode {}{}{}, {}; frames written {}, generations {} ({} unusable, {} late), model "
-                        "{:.0f} ms per run, takeovers {}, hand-backs {}",
+        SKSE::log::info("status: walk mode {}{}{}, {}{}{}{}{}; input strafe {:+.2f} forward {:+.2f}; frames written {}, "
+                        "model runs {} ({} failed), clips {} ({} unusable, {} late), model {:.0f} ms per run, takeovers {}, "
+                        "hand-backs {}",
                         s.modeOn ? "on" : "off", s.modeOn ? "" : ": ", s.modeWhy,
-                        s.walker.owning() ? "body generated" : "body is the game's", s.written, w.generations, w.rejected,
-                        w.late, worker->averageMs(), w.takeovers, s.releases);
+                        s.walker.owning() ? "body generated" : "body is the game's", *s.walker.waiting() ? ", waiting: " : "",
+                        s.walker.waiting(), *s.poseSkip ? ", pose: " : "", s.poseSkip, s.move.x, s.move.z, s.written,
+                        worker->generated(), worker->failures(), w.generations, w.rejected, w.late, worker->averageMs(),
+                        w.takeovers, s.releases);
     }
 }
 
