@@ -82,6 +82,10 @@ struct Runtime::Impl {
             ~Release() { api->ReleaseSessionOptions(options); }
         } release{api, options};
         check(api->SetSessionExecutionMode(options, ORT_SEQUENTIAL));
+        // One level short of everything: the layout rewrites of the highest
+        // level gain nothing here and crash ONNX Runtime 1.32 on the
+        // half-precision model.
+        check(api->SetSessionGraphOptimizationLevel(options, ORT_ENABLE_EXTENDED));
         check(api->SetIntraOpNumThreads(options, std::max(1, cpuThreads)));
         check(api->AddSessionConfigEntry(options, "session.intra_op.allow_spinning", "0"));
         if (useGpu) {
