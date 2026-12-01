@@ -22,7 +22,15 @@ struct Tuning {
     float backSpeed = 0.9f;
     float strafeSpeed = 1.0f;
     float horizon = 1.0f;        // seconds ahead the target is placed
-    float velocityHalflife = 0.2f;
+    // How the wanted velocity follows the input, as in NVIDIA's demo: the
+    // speed eases up and down, the direction turns, each on its own spring.
+    float accelHalflife = 0.6f, decelHalflife = 0.4f;
+    float velocityHalflife = 0.2f;  // direction
+    // Targets are set this share of the wanted travel ahead (the demo's
+    // velocity scale): the model overshoots a little. Sideways and backward
+    // it overshoots more.
+    float pace = 0.97f, paceAside = 0.86f;
+    bool adaptPace = false;      // instead correct the pace from each clip that comes back
     int earlyFrames = 10;        // frames before a clip's end at which the next takes over
     int minTokens = 8, maxTokens = 14;
     float standSeconds = 4.0f;   // hand back to the game after standing this long; 0 never
@@ -32,8 +40,12 @@ struct Tuning {
     bool guided = true;
     // The fastest the model is asked to go each way. Anything faster is the
     // same motion played quicker, up to `maxRate` times.
-    float topForward = 3.6f, topBack = 2.2f, topStrafe = 2.7f;
-    float maxRate = 1.4f;
+    float topForward = 4.5f, topBack = 2.5f, topStrafe = 3.0f;
+    float maxRate = 1.0f;
+    // As NVIDIA's demo aims every clip of a gait at the same frames of a
+    // sample clip, aim at the same moment of the game's animation each time
+    // (the left foot furthest forward) rather than whichever frame it is on.
+    bool keyPose = true;
 };
 
 struct Input {
@@ -42,6 +54,7 @@ struct Input {
     bool active = false;
     float speed = 0;      // metres per second the game moves the character at; 0: the speeds in Tuning
     bool always = false;  // generated standing too: taken over without input, never handed back for standing
+    bool guide = true;    // the game's animation is to be arrived in for what the character is doing now
     int kind = 0;         // what the game's animation is of (walk, run, sneak, fall...): a change asks for a new clip
 };
 
@@ -78,7 +91,7 @@ public:
     // the body, in the actor's frame: hips over the origin, facing along +z.
     // It is what the next clip is generated to arrive in.
     void guide(double now, const Pose& pose);
-    bool guided(double now) const { return tuning.guided && !guide_.empty() && now - guide_.back().first < 0.12; }
+    bool guided(double now) const { return tuning.guided && input_.guide && !guide_.empty() && now - guide_.back().first < 0.12; }
     void setInput(const Input& input) { input_ = input; }
     // Once per frame, after setInput.
     void update(double now);
@@ -123,6 +136,7 @@ public:
         float asked = 0;       // speed wanted, m/s
         float generated = 0;   // speed of the clip now playing, m/s
         float pace[6] = {1, 1, 1, 1, 1, 1};  // forward, backward, sideways, then the same running: how far ahead targets are set to get the speed asked
+        bool keyed = false;    // the last clip asked for arrives in a key pose of the game's animation
         float rate = 1;        // how much quicker than generated the last clip asked for is shown
         float turnRate = 0;    // radians per second the facing is turning at
     };
@@ -149,7 +163,13 @@ private:
     };
     Vec2 inputVelocity() const;
     bool history(double now, double spacing, Pose* context) const;
-    Pose guideAt(double time) const;
+    using Track = std::deque<std::pair<double, Pose>>;
+    static Pose guideAt(const Track& track, double time);
+    static constexpr int kKinds = 8;
+    Track keys_[kKinds];
+    int bucket_ = -1;
+    double bucketSince_ = 0;
+    float stepNow_ = 0, stepBefore_ = 0;
     float rateFor(Vec2 wanted) const;
     void fill(double now, double start, const Pose* context, bool first, Request* request);
 
@@ -157,7 +177,9 @@ private:
     Input input_;
     Clip clip_, queued_;
     std::deque<std::pair<double, Pose>> native_, guide_;
-    float velocityX_ = 0, velocityZ_ = 0, accelX_ = 0, accelZ_ = 0;
+    float speed_ = 0, speedRate_ = 0, angle_ = 0, angleRate_ = 0;
+    Vec2 asked_;  // the velocity the clip last asked for was generated for
+    Vec2 velocityAfter(float seconds) const;
     float pace_[6] = {0.97f, 1.25f, 1.25f, 1.0f, 1.1f, 1.1f}, lastFacing_ = 0, turnRate_ = 0;
     double last_ = -1, requested_ = -1e9, stoodSince_ = -1, pendingSince_ = 0;
     std::uint64_t nextId_ = 1, pending_ = 0;

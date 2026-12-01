@@ -81,6 +81,40 @@ Pose Posture::apply(const Pose& input, const PostureInput& in, float dt, const P
     return pose;
 }
 
+Pose straightened(const Pose& input, float share) {
+    share = std::clamp(share, 0.0f, 1.0f);
+    if (share <= 0) return input;
+    Pose pose = input;
+    const Positions before = positionsOf(input);
+    const float heading = headingOf(before);
+    const Vec3 left{std::cos(heading), 0, -std::sin(heading)};
+    const Quat yaw = Quat::rotY(heading);
+    const Pose& stand = standPose();
+    for (int j : {kHips, kSpine1, kSpine2, kChest}) {
+        const Vec3 off = toRotVec(pose.rot[j] * (yaw * stand.rot[j]).conj());
+        const Quat fix = fromRotVec(left * (-off.dot(left) * share));
+        pose.rot[j] = (fix * pose.rot[j]).normalized();
+        if (j == kHips)
+            for (int leg : {kLeftLeg, kLeftShin, kRightLeg, kRightShin}) pose.rot[leg] = (fix * pose.rot[leg]).normalized();
+    }
+    for (int side = 0; side < 2; ++side) solveLeg(&pose, side, before[side ? kRightFoot : kLeftFoot]);
+    return pose;
+}
+
+Pose armsLowered(const Pose& input, float share) {
+    share = std::clamp(share, 0.0f, 1.0f);
+    if (share <= 0) return input;
+    Pose pose = input;
+    const Positions p = positionsOf(input);
+    for (int side = 0; side < 2; ++side) {
+        const int arm = side ? kRightArm : kLeftArm;
+        const Vec3 along = (p[arm + 1] - p[arm]).normalized();
+        const Quat down = fromRotVec(toRotVec(Quat::between(along, {0, -1, 0})) * share);
+        for (int j = arm; j <= arm + 4; ++j) pose.rot[j] = (down * pose.rot[j]).normalized();
+    }
+    return pose;
+}
+
 void solveArm(Pose* pose, int side, Vec3 target) {
     const int a = side ? kRightArm : kLeftArm, b = a + 1, c = a + 2;
     const Positions p = positionsOf(*pose);

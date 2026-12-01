@@ -48,6 +48,7 @@ const std::vector<Segment> kSneak = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0
                                      {"sneak stop", 3.0f, {0, 0}, 0}, {"sneak turn 90", 4.0f, {0, 1}, 90}, {"forward", 4.0f, {0, 1}, 90}};
 const std::vector<Segment> kFall = {{"stand", 0.6f, {0, 0}, 0}, {"run forward", 4.0f, {0, 1}, 0}, {"fall", 1.2f, {0, 1}, 0},
                                     {"run forward", 3.0f, {0, 1}, 0}, {"stop", 2.0f, {0, 0}, 0}, {"fall", 1.5f, {0, 0}, 0}, {"stop", 3.0f, {0, 0}, 0}};
+const std::vector<Segment> kForwardRun = {{"stand", 0.6f, {0, 0}, 0}, {"run forward", 14.0f, {0, 1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 const std::vector<Segment> kForward = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 12.0f, {0, 1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 // Mouse steering: the facing sweeps while walking.
 const std::vector<Segment> kSteer = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"sweep", 8.0f, {0, 1}, 360}, {"forward", 3.0f, {0, 1}, 360}};
@@ -198,6 +199,10 @@ int main(int argc, char** argv) {
         else if (a == "--always") always = true;
         else if (a == "--game-speed") gameSpeed = std::stof(next());
         else if (a == "--max-rate") walker0.maxRate = std::stof(next());
+        else if (a == "--top") walker0.topForward = std::stof(next());
+        else if (a == "--no-key") walker0.keyPose = false;
+        else if (a == "--adapt") walker0.adaptPace = true;
+        else if (a == "--accel") { walker0.accelHalflife = std::stof(next()); walker0.decelHalflife = walker0.accelHalflife * 0.67f; }
         else if (a == "--ground") ground = next();
         else if (a == "--script") script = next();
         else if (a == "--dump") dump = next();
@@ -209,7 +214,7 @@ int main(int argc, char** argv) {
     if (!runtime.load(argv[1], argv[2], false, 0, false, threads)) return std::printf("%s\n", runtime.status().c_str()), 1;
     if (checkIn) return check(runtime, checkIn, checkOut);
 
-    const std::vector<Segment>& segments = script == "forward" ? kForward : script == "steer" ? kSteer : script == "run" ? kRun : script == "reach" ? kReach : script == "sneak" ? kSneak : script == "fall" ? kFall : kTour;
+    const std::vector<Segment>& segments = script == "forward" ? kForward : script == "steer" ? kSteer : script == "run" ? kRun : script == "reach" ? kReach : script == "forwardrun" ? kForwardRun : script == "sneak" ? kSneak : script == "fall" ? kFall : kTour;
     Walker walker;
     walker.tuning = walker0;
     walker.tuning.guided = guide;
@@ -251,6 +256,10 @@ int main(int argc, char** argv) {
         // Per-segment measurements, over its second half so starts and stops do not blur them.
         float moved = 0, headingError = 0, gapSum = 0, slide = 0, slideTime = 0, kneeLow = 180, kneeHigh = 0, hipsSum = 0, floatSum = 0, tiltSum = 0;
         int counted = 0;
+        // Stride times: from one planting of the left foot to the next.
+        double plantedAt = -1;
+        bool wasDown = true;
+        float strideLow = 9, strideHigh = 0;
         const std::uint64_t generationsBefore = walker.stats().generations;
         Positions last{};
         bool haveLast = false;
@@ -373,6 +382,17 @@ int main(int argc, char** argv) {
                 writePose(out, raw);
                 writePose(out, shown);
             }
+            if (walker.owning() && f > frames / 5) {
+                const bool down = walker.contacts(now)[0] > 0.5f;
+                if (down && !wasDown) {
+                    if (plantedAt >= 0) {
+                        strideLow = std::min(strideLow, static_cast<float>(now - plantedAt));
+                        strideHigh = std::max(strideHigh, static_cast<float>(now - plantedAt));
+                    }
+                    plantedAt = now;
+                }
+                wasDown = down;
+            }
             if (f >= frames / 2 && walker.owning()) {
                 const Contacts contact = walker.contacts(now);
                 // Measured across the model's own hip line: the styled pelvis turns with each step.
@@ -415,6 +435,7 @@ int main(int argc, char** argv) {
                     headingError / n * 180 / kPi, gapSum / n * 100, slide / planted, kneeLow, kneeHigh, hipsSum / n,
                     floatSum / std::max(slideTime / dt, 1.0f), tiltSum / n, static_cast<unsigned long long>(walker.stats().generations - generationsBefore),
                     walker.owning() ? "" : (std::string("  [game: ") + walker.lastRelease() + "]").c_str());
+        if (strideHigh > 0) std::printf("%-16s strides %.2f..%.2f s\n", "", strideLow, strideHigh);
     }
     if (handMiss >= 0) std::printf("\nreach: hand arrived %.3f m from the object; hips came down to %.2f m\n", handMiss, reachLow);
     (void)reachSlide;

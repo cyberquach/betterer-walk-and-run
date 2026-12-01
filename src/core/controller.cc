@@ -34,17 +34,35 @@ void Walker::guide(double now, const Pose& pose) {
     if (!guide_.empty() && (now <= guide_.back().first || now - guide_.back().first > 0.12)) guide_.clear();
     guide_.push_back({now, pose});
     while (guide_.size() > 2 && now - guide_[1].first > 0.3) guide_.pop_front();
+    // The key pose of each way of moving: the frames up to the moment the
+    // left foot is furthest forward, taken again every stride, once the
+    // animation has been of this for long enough to have blended in.
+    const int bucket = inputVelocity().length() > 0.3f && input_.kind >= 0 && input_.kind < kKinds ? input_.kind : -1;
+    if (bucket != bucket_) {
+        bucket_ = bucket;
+        bucketSince_ = now;
+        stepNow_ = stepBefore_ = 0;
+    }
+    const Positions at = positionsOf(pose);
+    const float step = at[kLeftFoot].z - at[kRightFoot].z;
+    if (bucket >= 0 && now - bucketSince_ > 0.4 && stepNow_ > 0.08f && stepNow_ > stepBefore_ && stepNow_ >= step &&
+        guide_.size() > 4) {
+        keys_[bucket] = guide_;
+        keys_[bucket].pop_back();
+    }
+    stepBefore_ = stepNow_;
+    stepNow_ = step;
 }
 
-Pose Walker::guideAt(double time) const {
-    if (time <= guide_.front().first) return guide_.front().second;
-    for (size_t b = 1; b < guide_.size(); ++b)
-        if (guide_[b].first >= time) {
-            const auto& [ta, pa] = guide_[b - 1];
-            const auto& [tb, pb] = guide_[b];
+Pose Walker::guideAt(const Track& track, double time) {
+    if (time <= track.front().first) return track.front().second;
+    for (size_t b = 1; b < track.size(); ++b)
+        if (track[b].first >= time) {
+            const auto& [ta, pa] = track[b - 1];
+            const auto& [tb, pb] = track[b];
             return blend(pa, pb, static_cast<float>(std::clamp((time - ta) / (tb - ta), 0.0, 1.0)));
         }
-    return guide_.back().second;
+    return track.back().second;
 }
 
 // How much quicker than generated a clip for `wanted` has to be shown: the
@@ -59,14 +77,26 @@ float Walker::rateFor(Vec2 wanted) const {
     return std::clamp(speed / top, 1.0f, std::max(tuning.maxRate, 1.0f));
 }
 
+// The wanted velocity `seconds` on: the speed eased toward the input's, more
+// slowly up than down, and the direction turned toward it.
+Vec2 Walker::velocityAfter(float seconds) const {
+    const Vec2 goal = inputVelocity();
+    float speed = speed_, rate = speedRate_, angle = angle_, turn = angleRate_;
+    const float want = goal.length();
+    springTo(&speed, &rate, want, want > speed ? tuning.accelHalflife : tuning.decelHalflife, seconds);
+    if (want > 1e-3f) {
+        const float to = std::atan2(goal.x, goal.z);
+        // From a stand there is no direction to turn from.
+        if (speed_ < 0.05f) angle = to, turn = 0;
+        else springTo(&angle, &turn, angle + wrapAngle(to - angle), tuning.velocityHalflife, seconds);
+    }
+    return Vec2{std::sin(angle), std::cos(angle)} * std::max(speed, 0.0f);
+}
+
 Vec2 Walker::wantedVelocity() const {
     // The clip being asked for plays over the next second, so it is generated
-    // for the velocity the spring will have reached a little way into it.
-    const Vec2 goal = inputVelocity();
-    float x = velocityX_, z = velocityZ_, ax = accelX_, az = accelZ_;
-    springTo(&x, &ax, goal.x, tuning.velocityHalflife, kLookAhead);
-    springTo(&z, &az, goal.z, tuning.velocityHalflife, kLookAhead);
-    return {x, z};
+    // for the velocity the springs will have reached a little way into it.
+    return velocityAfter(kLookAhead);
 }
 
 Vec2 Walker::inputVelocity() const {
@@ -93,9 +123,16 @@ void Walker::update(double now) {
     last_ = now;
     const Vec2 goal = inputVelocity();
     // Nothing to smooth from while the game owns the body.
-    if (state_ == State::Native) velocityX_ = velocityZ_ = accelX_ = accelZ_ = 0;
-    springTo(&velocityX_, &accelX_, goal.x, tuning.velocityHalflife, dt);
-    springTo(&velocityZ_, &accelZ_, goal.z, tuning.velocityHalflife, dt);
+    if (state_ == State::Native) speed_ = speedRate_ = angleRate_ = 0;
+    {
+        const float want = goal.length();
+        const bool turning = want > 1e-3f && speed_ >= 0.05f;
+        const float to = want > 1e-3f ? std::atan2(goal.x, goal.z) : angle_;
+        if (want > 1e-3f && !turning) angle_ = to, angleRate_ = 0;
+        springTo(&speed_, &speedRate_, want, want > speed_ ? tuning.accelHalflife : tuning.decelHalflife, dt);
+        if (turning) springTo(&angle_, &angleRate_, angle_ + wrapAngle(to - angle_), tuning.velocityHalflife, dt);
+        angle_ = wrapAngle(angle_);
+    }
     // How fast the facing is being turned, so a steady turn (steering with
     // the mouse) can be led instead of followed a clip behind. A snap of the
     // camera is not a rate.
@@ -212,10 +249,15 @@ void Walker::fill(double now, double start, const Pose* context, bool first, Req
     // to be going and a way of moving when it gets there. Without one, a
     // plain stand, of which only the hips' place and heading are used.
     const bool guided = this->guided(now);
+    const bool keyed = guided && tuning.keyPose && wanted.length() > 0.3f && inputVelocity().length() > 0.3f && input_.kind >= 0 &&
+                       input_.kind < kKinds && !keys_[input_.kind].empty();
+    const Track& track = keyed ? keys_[input_.kind] : guide_;
+    stats_.keyed = keyed;
     std::array<Pose, kTargets> targets;
     for (int i = 0; i < kTargets; ++i) {
-        const Vec2 at = from + wanted * (pace_[gait] / rate * (tuning.horizon + i * kDt));
-        targets[i] = guided ? placed(guideAt(guide_.back().first - (kTargets - 1 - i) * kDt / rate), facing, at)
+        const float pace = tuning.adaptPace ? pace_[gait] : gait % 3 == 0 ? tuning.pace : tuning.paceAside;
+        const Vec2 at = from + wanted * (pace / rate * (tuning.horizon + i * kDt));
+        targets[i] = guided ? placed(guideAt(track, track.back().first - (kTargets - 1 - i) * kDt / rate), facing, at)
                             : placed(standPose(), facing, at);
     }
     // Down into the pose asked for, to be still in it; afterwards up into
@@ -228,7 +270,8 @@ void Walker::fill(double now, double start, const Pose* context, bool first, Req
     request->guided = guided && !posed;
     request->kind = input_.kind;
     request->rate = posed ? 1 : rate;
-    request->gait = steady && !posed ? gait : -1;
+    request->gait = steady && !posed && tuning.adaptPace ? gait : -1;
+    asked_ = request->velocity = posed ? Vec2{} : wanted;
     request->id = nextId_++;
     for (int i = 0; i < kContext; ++i) request->context[i] = context[i];
     request->start = start;
@@ -290,10 +333,14 @@ bool Walker::makeRequest(double now, Request* request) {
     if (reaching_ != clip_.reach) due = true;    // start reaching, or come back up
     if (input_.kind != clip_.kind) due = true;   // the game's animation is of something else now
     if (!due) {
-        const float a = wanted.length(), b = clip_.velocity.length();
-        const float top = std::max({tuning.forwardSpeed, b, 0.5f});
-        due = std::fabs(a - b) > kSpeedChange * top ||
-              (a > 0.15f && b > 0.15f && wanted.dot(clip_.velocity) < kDirectionChange * a * b) ||
+        // The demo's rule: a new clip when the wanted speed has moved by
+        // three tenths of the range left to it, and no less than a tenth of
+        // the top speed; when the direction has turned; or when starting.
+        const float a = wanted.length(), b = asked_.length();
+        const float top = std::max({tuning.topForward, tuning.forwardSpeed, 0.5f});
+        const float range = a > b ? std::max(top - b, 0.0f) : b;
+        due = (a > 1e-3f && b <= 1e-3f) || std::fabs(a - b) > std::max(range * kSpeedChange, top * 0.1f) ||
+              (a > 0.15f && b > 0.15f && wanted.dot(asked_) < kDirectionChange * a * b) ||
               std::fabs(wrapAngle(input_.facing - clip_.facing)) > kFacingChange;
     }
     if (!due) return false;

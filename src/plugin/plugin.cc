@@ -41,6 +41,15 @@ struct Settings {
     bool sprint = true;          // also generated while sprinting
     bool air = true;             // stays generated through jumps and falls
     bool gameSpeed = true;       // moves as fast as the game does, rather than at the speeds below
+    // Which of the game's animations give the pose clips arrive in.
+    bool guideIdle = true, guideWalk = true, guideRun = true, guideSprint = true, guideSneak = true, guideAir = false;
+    float topSpeed = 4.5f;       // the fastest the model is asked to run, as in NVIDIA's demo
+    float runRate = 1.0f, sprintRate = 1.0f;  // clips shown this much quicker at most
+    float keepSpeed = 1.0f;      // share of the game's speed above the model's that the character still moves at (feet slide)
+    float airGame = 1.0f;        // share of the game's own animation shown in the air
+    float armsGame = 0.0f, backGame = 0.0f;  // share of the game's animation on the arms and the back
+    float straighten = 0.3f;     // share of the back's arch taken out
+    float armsDown = 0.0f;       // share of the way the upper arms are brought down
     float runSpeed = 3.7f;       // metres per second when the game is in run mode
     float sneakPace = 0.6f;      // sneaking speed as a share of walking speed
     float blendSeconds = 0.3f;
@@ -80,6 +89,30 @@ void LoadSettings() {
     s.air = ReadInt(L"InTheAir", 1) != 0;
     s.gameSpeed = ReadInt(L"GameSpeed", 1) != 0;
     s.tuning.guided = ReadInt(L"PoseFromGame", 1) != 0;
+    s.tuning.keyPose = ReadInt(L"KeyPose", 1) != 0;
+    s.guideIdle = ReadInt(L"PoseFromGameIdle", 1) != 0;
+    s.guideWalk = ReadInt(L"PoseFromGameWalk", 1) != 0;
+    s.guideRun = ReadInt(L"PoseFromGameRun", 1) != 0;
+    s.guideSprint = ReadInt(L"PoseFromGameSprint", 1) != 0;
+    s.guideSneak = ReadInt(L"PoseFromGameSneak", 1) != 0;
+    s.guideAir = ReadInt(L"PoseFromGameAir", 0) != 0;
+    s.topSpeed = ReadFloat(L"TopSpeed", s.topSpeed, 2.5f, 5.5f);
+    s.runRate = ReadFloat(L"RunPlayback", s.runRate, 1.0f, 1.6f);
+    s.sprintRate = ReadFloat(L"SprintPlayback", s.sprintRate, 1.0f, 2.0f);
+    s.keepSpeed = ReadFloat(L"KeepGameSpeed", s.keepSpeed, 0.0f, 1.0f);
+    s.airGame = ReadFloat(L"AirGameAnimation", s.airGame, 0.0f, 1.0f);
+    s.armsGame = ReadFloat(L"ArmsGameAnimation", s.armsGame, 0.0f, 1.0f);
+    s.backGame = ReadFloat(L"BackGameAnimation", s.backGame, 0.0f, 1.0f);
+    s.straighten = ReadFloat(L"BackStraighten", s.straighten, 0.0f, 1.0f);
+    s.armsDown = ReadFloat(L"ArmsDown", s.armsDown, 0.0f, 1.0f);
+    s.tuning.accelHalflife = ReadFloat(L"SpeedUpHalflife", s.tuning.accelHalflife, 0.05f, 1.5f);
+    s.tuning.decelHalflife = ReadFloat(L"SlowDownHalflife", s.tuning.decelHalflife, 0.05f, 1.5f);
+    s.tuning.velocityHalflife = ReadFloat(L"TurnHalflife", s.tuning.velocityHalflife, 0.05f, 1.0f);
+    s.tuning.horizon = ReadFloat(L"TargetSeconds", s.tuning.horizon, 0.6f, 1.6f);
+    s.tuning.pace = ReadFloat(L"TargetPace", s.tuning.pace, 0.7f, 1.3f);
+    s.tuning.earlyFrames = std::clamp(ReadInt(L"EarlyFrames", s.tuning.earlyFrames), 0, 20);
+    s.tuning.minTokens = std::clamp(ReadInt(L"MinTokens", s.tuning.minTokens), 6, 16);
+    s.tuning.maxTokens = std::clamp(ReadInt(L"MaxTokens", s.tuning.maxTokens), s.tuning.minTokens, 16);
     s.runSpeed = ReadFloat(L"RunSpeed", s.runSpeed, 2.2f, 4.2f);
     s.sneakPace = ReadFloat(L"SneakPace", s.sneakPace, 0.3f, 1.0f);
     s.posture.lean = ReadFloat(L"BackLean", s.posture.lean, 0.0f, 10.0f);
@@ -178,6 +211,7 @@ struct State {
     double airSince = -1;      // on the clock, since the feet left the ground
     float airWeight = 0;       // 0 on the ground, 1 well into a fall
     float gameSpeed = 0;       // metres per second the game asks the capsule to move at
+    Vec2 boost;                // velocity added to the generated motion to keep the game's speed
     std::uint64_t speedTick = 0;
 
     // Something being picked up: the game's own pick-up waits until the hand is there.
@@ -481,41 +515,77 @@ void OnPlayerUpdate(RE::PlayerCharacter* player, float delta) {
     s.rayTick = GetTickCount64();
 }
 
-// Picking something up while the body is generated: the body reaches for it
-// first, and the game's own pick-up runs when the hand is there.
+// Picking something up: the body reaches for it. Called with the state locked.
+// Starts a reach for a thing at `at` and returns true, or says why not.
+bool StartReach(State& s, RE::PlayerCharacter* player, RE::NiPoint3 at, const char* how) {
+    const RE::NiPoint3 from = player->GetPosition();
+    const float reach = s.unitsToModel > 0 ? std::hypot(at.x - from.x, at.y - from.y) * s.unitsToModel : 1e9f;
+    // Only what is within a step and no higher than the chest; anything
+    // else is taken as the game always takes it.
+    const float height = (at.z - from.z) * s.unitsToModel;
+    // The body need not be generated yet: the reach itself takes it over.
+    const char* no = s.reach != State::Reach::None || s.walker.reaching() ? "already reaching for something"
+                     : !s.modeOn || GetTickCount64() - s.modeTick > 500  ? "the body is the game's"
+                     : !s.haveFrame || GetTickCount64() - s.lastTick > 200 ? "the body is not being animated"
+                     : s.midair                                            ? "in the air"
+                     : reach >= 1.1f                                       ? "too far away"
+                     : height <= -0.4f || height >= 1.3f                   ? "too high or too low"
+                                                                           : nullptr;
+    SKSE::log::info("pick-up ({}): {:.2f} m away, {:+.2f} m up: {}{}", how, reach, height, no ? "no reach, " : "reaching for it", no ? no : "");
+    if (no) return false;
+    s.pickUp = {};
+    s.reachAt = at;
+    s.reach = State::Reach::Asked;
+    s.reachSince = s.clock;
+    return true;
+}
+
+// The game's pick-up of a thing in the world. When this is called, the game's
+// own pick-up waits until the hand is there.
 void OnPickUp(RE::PlayerCharacter* player, RE::TESObjectREFR* object, std::int32_t count, bool arg, bool sound) {
     State& s = g_state;
     bool held = false;
     if (g_settings.enabled && g_settings.pickUp && player && object) {
         std::lock_guard lock(s.mutex);
-        const RE::NiPoint3 at = object->GetPosition(), from = player->GetPosition();
-        const float reach = s.unitsToModel > 0 ? std::hypot(at.x - from.x, at.y - from.y) * s.unitsToModel : 1e9f;
-        // Only what is within a step and no higher than the chest; anything
-        // else is taken as the game always takes it.
-        const float height = (at.z - from.z) * s.unitsToModel;
-        // The body need not be generated yet: the reach itself takes it over.
-        const char* no = s.reach != State::Reach::None || s.walker.reaching() ? "already reaching for something"
-                         : !s.modeOn || GetTickCount64() - s.modeTick > 500  ? "the body is the game's"
-                         : !s.haveFrame || GetTickCount64() - s.lastTick > 200 ? "the body is not being animated"
-                         : s.midair                                            ? "in the air"
-                         : reach >= 1.1f                                       ? "too far away"
-                         : height <= -0.4f || height >= 1.3f                   ? "too high or too low"
-                                                                               : nullptr;
-        SKSE::log::info("pick-up: {:.2f} m away, {:+.2f} m up: {}{}", reach, height, no ? "taken the game's way, " : "reaching for it",
-                        no ? no : "");
-        if (!no) {
+        // A reach begun a moment ago by the activation of this same thing is that reach.
+        const bool begun = (s.reach == State::Reach::Asked || s.reach == State::Reach::Down) && !s.pickUp && s.clock - s.reachSince < 0.3;
+        if (begun || StartReach(s, player, object->GetPosition(), "taken")) {
             s.pickUp = object->GetHandle();
             s.pickUpCount = count;
             s.pickUpArg = arg;
             s.pickUpSound = sound;
-            s.reachAt = at;
-            s.reach = State::Reach::Asked;
-            s.reachSince = s.clock;
             held = true;
         }
     }
     if (!held) g_originalPickUp(player, object, count, arg, sound);
 }
+
+// The player activating something that is picked up or harvested. Not every
+// game version takes things through the function above, so the reach is also
+// started from here; then the thing is gone at once and the reach follows.
+class ActivateSink : public RE::BSTEventSink<RE::TESActivateEvent> {
+public:
+    RE::BSEventNotifyControl ProcessEvent(const RE::TESActivateEvent* event, RE::BSTEventSource<RE::TESActivateEvent>*) override {
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!event || !player || !g_settings.enabled || !g_settings.pickUp || event->actionRef.get() != player || !event->objectActivated)
+            return RE::BSEventNotifyControl::kContinue;
+        auto* object = event->objectActivated.get();
+        auto* base = object->GetBaseObject();
+        if (!base) return RE::BSEventNotifyControl::kContinue;
+        switch (base->GetFormType()) {
+        case RE::FormType::Misc: case RE::FormType::Weapon: case RE::FormType::Armor: case RE::FormType::Ammo:
+        case RE::FormType::Ingredient: case RE::FormType::AlchemyItem: case RE::FormType::Book: case RE::FormType::KeyMaster:
+        case RE::FormType::SoulGem: case RE::FormType::Scroll: case RE::FormType::Flora: case RE::FormType::Tree:
+            break;
+        default:
+            return RE::BSEventNotifyControl::kContinue;
+        }
+        State& s = g_state;
+        std::lock_guard lock(s.mutex);
+        StartReach(s, player, object->GetPosition(), "activated");
+        return RE::BSEventNotifyControl::kContinue;
+    }
+};
 
 // ------------------------------------------------------------ graph update
 void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, float dt) {
@@ -606,11 +676,14 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     if (!s.midair) s.airSince = -1;
     else if (s.airSince < 0) s.airSince = s.clock;
     const bool falling = s.midair && s.clock - s.airSince > 0.25;
-    s.airWeight = std::clamp(s.airWeight + (falling ? dt : -dt) / 0.15f, 0.0f, 1.0f);
+    s.airWeight = std::clamp(s.airWeight + (falling ? dt / 0.15f : -dt / 0.3f), 0.0f, 1.0f);
     const bool fast = (s.running || s.sprinting) && !s.sneaking;
     // What the game's animation is of; when that changes, so does the pose
     // the next clip is generated to arrive in.
-    input.kind = falling ? 2 : s.sprinting ? 3 : s.sneaking ? 1 : 0;
+    input.kind = falling ? 2 : s.sneaking ? 1 : s.sprinting ? 3 : s.running ? 4 : 0;
+    const bool moving = s.move.length() > 0.1f;
+    input.guide = falling ? g_settings.guideAir : s.sneaking ? g_settings.guideSneak : !moving ? g_settings.guideIdle
+                  : s.sprinting ? g_settings.guideSprint : s.running ? g_settings.guideRun : g_settings.guideWalk;
     // Speeds: as fast as the game moves the character. Where that is not
     // known, running when the game would run and slower sneaking. A walk is
     // slower up or down a slope; a run is not.
@@ -626,8 +699,10 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     tuning.forwardSpeed *= pace;
     tuning.backSpeed *= pace;
     tuning.strafeSpeed *= pace;
-    // A sprint is the run shown quicker still.
-    if (s.sprinting) tuning.maxRate = 1.9f;
+    tuning.topForward = g_settings.topSpeed;
+    tuning.topBack = g_settings.topSpeed * 0.55f;
+    tuning.topStrafe = g_settings.topSpeed * 0.67f;
+    tuning.maxRate = s.sprinting ? g_settings.sprintRate : g_settings.runRate;
     if (g_settings.gameSpeed && tick - s.speedTick < 200 && s.gameSpeed > 0.5f) input.speed = s.gameSpeed * slope;
     s.walker.tuning = tuning;
 
@@ -677,6 +752,18 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
             ++s.leashed;
         }
     }
+    // Faster than the model runs, the game's speed is kept by carrying the
+    // generated motion along: the stride stays the model's and the feet
+    // slide by the difference.
+    s.boost = {};
+    if (was && input.speed > 0 && g_settings.keepSpeed > 0 && !falling) {
+        const Vec2 going = s.walker.velocity(s.clock);
+        const float speed = going.length(), short_ = input.speed - s.walker.stats().asked;
+        if (speed > 1.0f && short_ > 0.05f && moving) {
+            s.boost = going * (short_ * g_settings.keepSpeed * std::min((speed - 1.0f) / 1.5f, 1.0f) / speed);
+            s.walker.shift(s.boost * std::clamp(dt, 0.0f, 0.1f));
+        }
+    }
     s.walker.update(s.clock);
     if (was && !s.walker.owning()) LogRelease(s);
     if (!was && s.walker.owning())
@@ -689,10 +776,10 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     if (worker && tick > due && g_nextReport.compare_exchange_strong(due, tick + 20000)) {
         const auto& w = s.walker.stats();
         SKSE::log::info("moving: {}{}{}{}; the game moves the capsule at {:.2f} m/s, asked of the model {:.2f} m/s shown {:.2f}x "
-                        "quicker, generated {:.2f} m/s; poses from the game's animation: {}",
+                        "quicker, generated {:.2f} m/s; poses from the game's animation: {}{}",
                         s.sprinting ? "sprinting" : s.running ? "running" : "walking", s.sneaking ? ", sneaking" : "",
                         s.midair ? ", in the air" : "", input.always ? ", generated standing too" : "", s.gameSpeed, w.asked, w.rate,
-                        w.generated, s.walker.guided(s.clock) ? "yes" : "no");
+                        w.generated, s.walker.guided(s.clock) ? "yes" : "no", w.keyed ? ", key pose" : "");
         SKSE::log::info("status: walk mode {}{}{}, {}{}{}{}{}; input strafe {:+.2f} forward {:+.2f}; frames written {}, "
                         "model runs {} ({} failed), clips {} ({} unusable, {} late), model {:.0f} ms per run, takeovers {}, "
                         "hand-backs {}",
@@ -772,6 +859,10 @@ Pose Shown(State& s, double now, float dt, bool continuous) {
         s.kneeHigh = std::max(s.kneeHigh, knee);
     }
     const Vec2 velocity = s.walker.velocity(now);
+    // The look, as set in the menu: an arched back straightened (not the
+    // sneak's bend), arms brought down.
+    raw = straightened(raw, g_settings.straighten * (s.sneaking ? 0.0f : 1.0f));
+    raw = armsLowered(raw, g_settings.armsDown);
     Pose styled = s.stylist.apply(raw, velocity, dt, g_settings.style);
     PostureInput carry;
     carry.velocity = velocity;
@@ -868,6 +959,18 @@ void ApplyPose(RE::hkbGenerator* generator, const RE::hkbContext* context, RE::h
         if (Retarget(s, Shown(s, now, dt, continuous), native.data(), out.data())) {
             target = Collect(s.rig, out.data());
             generated = true;
+            // Shares of the game's own animation, as set in the menu: all of
+            // the body in the air, the arms, the back.
+            const float air = s.airWeight * g_settings.airGame;
+            auto share = [&](int j, float w) {
+                w = std::max(w, air);
+                if (w > 0 && s.rig.bones[j] >= 0) target.rotation[j] = nlerp(target.rotation[j], nativeChannels.rotation[j], w);
+            };
+            for (int j = 0; j < kJoints; ++j)
+                share(j, j >= kLeftShoulder && j <= kRightMiddleEnd ? g_settings.armsGame
+                         : j >= kSpine1 && j <= kChest              ? g_settings.backGame
+                                                                     : 0.0f);
+            if (air > 0) target.root = lerp(target.root, nativeChannels.root, air);
         } else {
             s.walker.release("the generated pose could not be put on this skeleton");
             LogRelease(s);
@@ -954,7 +1057,7 @@ RE::hkVector4 Steer(RE::bhkCharacterController* controller, const RE::hkVector4&
         }
     }
     if (!s.walker.owning()) return native;
-    Vec2 drive = s.walker.velocity(s.clock) + (s.walker.sample(s.clock).rootXZ() - s.capsule) * 4.0f;
+    Vec2 drive = s.walker.velocity(s.clock) + s.boost + (s.walker.sample(s.clock).rootXZ() - s.capsule) * 4.0f;
     if (!std::isfinite(drive.x) || !std::isfinite(drive.z)) return native;
     if (drive.length() > 8.5f) drive = drive * (8.5f / drive.length());
     alignas(16) float v[4];
@@ -1026,6 +1129,10 @@ void Install() {
     REL::Relocation<std::uintptr_t> player{RE::VTABLE_PlayerCharacter[0]};
     g_originalPlayerUpdate = reinterpret_cast<PlayerUpdate>(player.write_vfunc(0xAD, OnPlayerUpdate));
     g_originalPickUp = reinterpret_cast<PickUp>(player.write_vfunc(0xCC, OnPickUp));
+    if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
+        static ActivateSink activations;
+        events->AddEventSink<RE::TESActivateEvent>(&activations);
+    }
     if (auto* input = RE::BSInputDeviceManager::GetSingleton()) {
         static ToggleSink sink;
         input->AddEventSink(&sink);
@@ -1128,8 +1235,10 @@ void __stdcall RenderStatus() {
     Line(std::format("Pace correction: forward {:.2f}, backward {:.2f}, sideways {:.2f}, running {:.2f}; turning {:+.0f} degrees/s", w.pace[0],
                      w.pace[1], w.pace[2], w.pace[3], w.turnRate * 180 / kPi));
     Line(std::format("Generated hips {:.2f} m from the capsule; pulled back {} times", s.bodyOff, s.leashed));
-    Line(std::format("The game moves the capsule at {:.2f} m/s; clips are shown {:.2f}x quicker than generated; poses come from {}{}",
-                     s.gameSpeed, w.rate, s.walker.guided(s.clock) ? "the game's animation" : "the model alone",
+    Line(std::format("The game moves the capsule at {:.2f} m/s; carried along at {:.2f} m/s beyond the model's stride; clips shown {:.2f}x quicker",
+                     s.gameSpeed, s.boost.length(), w.rate));
+    Line(std::format("Poses come from {}{}", !s.walker.guided(s.clock) ? "the model alone" : w.keyed ? "a key pose of the game's animation (left foot forward)"
+                                                                                                : "the game's animation as it plays",
                      s.midair ? "; in the air" : ""));
     Line(std::format("Pace: {}{}; pick-ups reached for {}{}", s.sprinting ? "sprinting" : s.running && !s.sneaking ? "running" : "walking", s.sneaking ? ", sneaking" : "",
                      s.reaches, s.reach != State::Reach::None ? " (reaching now)" : ""));
@@ -1165,10 +1274,50 @@ void __stdcall RenderSettings() {
                                                                            ? std::format("toggled with the hotkey (scan code {}), walking and running; now {}", s.hotkey, g_hotkeyOn.load() ? "on" : "off")
                                                                            : s.trigger == kAlways ? std::string("always outside combat; running is generated too")
                                                                                                   : std::string("the game's walk mode is on (Caps Lock by default)")));
-    g_gui.checkbox("Arrive in the poses of the game's own animations (also those of animation replacers)", &s.tuning.guided);
-    g_gui.checkbox("Move as fast as the game does (off: the speeds below)", &s.gameSpeed);
     g_gui.checkbox("Also while sprinting", &s.sprint);
     g_gui.checkbox("Also through jumps and falls", &s.air);
+
+    g_gui.separatorText("Poses taken from the game's animations (and animation replacers)");
+    g_gui.checkbox("Clips arrive in the game's pose (off: the model chooses every pose)", &s.tuning.guided);
+    g_gui.checkbox("Always the same moment of the stride, as NVIDIA's demo does (off: whichever frame is playing)", &s.tuning.keyPose);
+    g_gui.checkbox("Standing", &s.guideIdle);
+    g_gui.sameLine(0, -1);
+    g_gui.checkbox("Walking", &s.guideWalk);
+    g_gui.sameLine(0, -1);
+    g_gui.checkbox("Running", &s.guideRun);
+    g_gui.sameLine(0, -1);
+    g_gui.checkbox("Sprinting", &s.guideSprint);
+    g_gui.sameLine(0, -1);
+    g_gui.checkbox("Sneaking", &s.guideSneak);
+    g_gui.sameLine(0, -1);
+    g_gui.checkbox("In the air", &s.guideAir);
+    g_gui.sliderFloat("In the air: share of the game's own jump and fall animation shown", &s.airGame, 0.0f, 1.0f, "%.2f", 0);
+    g_gui.sliderFloat("Arms: share of the game's animation", &s.armsGame, 0.0f, 1.0f, "%.2f", 0);
+    g_gui.sliderFloat("Back: share of the game's animation", &s.backGame, 0.0f, 1.0f, "%.2f", 0);
+
+    g_gui.separatorText("Look");
+    g_gui.sliderFloat("Back straightened (0 as generated, 1 no arch or bow)", &s.straighten, 0.0f, 1.0f, "%.2f", 0);
+    g_gui.sliderFloat("Arms brought down (0 as generated, 1 hanging)", &s.armsDown, 0.0f, 1.0f, "%.2f", 0);
+
+    g_gui.separatorText("Speed");
+    g_gui.checkbox("Move as fast as the game does (off: the speeds below)", &s.gameSpeed);
+    g_gui.sliderFloat("Fastest the model is asked to run (m/s; NVIDIA's demo: 4.5)", &s.topSpeed, 2.5f, 5.5f, "%.2f", 0);
+    g_gui.sliderFloat("Faster than that: keep the game's speed, feet slide (0 slower but planted)", &s.keepSpeed, 0.0f, 1.0f, "%.2f", 0);
+    g_gui.sliderFloat("Running: play clips quicker, at most (1 as generated; uneven strides above)", &s.runRate, 1.0f, 1.6f, "%.2f", 0);
+    g_gui.sliderFloat("Sprinting: play clips quicker, at most", &s.sprintRate, 1.0f, 2.0f, "%.2f", 0);
+    g_gui.sliderFloat("Speeding up (half-life, s; demo 0.6)", &s.tuning.accelHalflife, 0.05f, 1.5f, "%.2f", 0);
+    g_gui.sliderFloat("Slowing down (half-life, s; demo 0.4)", &s.tuning.decelHalflife, 0.05f, 1.5f, "%.2f", 0);
+    g_gui.sliderFloat("Turning the way of travel (half-life, s; demo 0.2)", &s.tuning.velocityHalflife, 0.05f, 1.0f, "%.2f", 0);
+
+    g_gui.separatorText("Generation");
+    g_gui.sliderFloat("Target set this many seconds of travel ahead (demo 1.0)", &s.tuning.horizon, 0.6f, 1.6f, "%.2f", 0);
+    g_gui.sliderFloat("Target distance scale (demo 0.97)", &s.tuning.pace, 0.7f, 1.3f, "%.2f", 0);
+    g_gui.sliderInt("Next clip takes over this many frames before the end (demo 10)", &s.tuning.earlyFrames, 0, 20, "%d", 0);
+    g_gui.sliderInt("Shortest clip (tokens of 4 frames; demo 8)", &s.tuning.minTokens, 6, 16, "%d", 0);
+    g_gui.sliderInt("Longest clip (tokens; demo 14)", &s.tuning.maxTokens, 6, 16, "%d", 0);
+    if (s.tuning.maxTokens < s.tuning.minTokens) s.tuning.maxTokens = s.tuning.minTokens;
+
+    g_gui.separatorText("Speeds without the game's");
     g_gui.sliderFloat("Forward speed (m/s)", &s.tuning.forwardSpeed, 0.5f, 2.2f, "%.2f", 0);
     g_gui.sliderFloat("Backward speed (m/s)", &s.tuning.backSpeed, 0.3f, 1.6f, "%.2f", 0);
     g_gui.sliderFloat("Sideways speed (m/s)", &s.tuning.strafeSpeed, 0.3f, 1.6f, "%.2f", 0);
@@ -1220,6 +1369,30 @@ void __stdcall RenderSettings() {
         WriteSetting(L"InTheAir", s.air ? "1" : "0");
         WriteSetting(L"GameSpeed", s.gameSpeed ? "1" : "0");
         WriteSetting(L"PoseFromGame", s.tuning.guided ? "1" : "0");
+        WriteSetting(L"KeyPose", s.tuning.keyPose ? "1" : "0");
+        WriteSetting(L"PoseFromGameIdle", s.guideIdle ? "1" : "0");
+        WriteSetting(L"PoseFromGameWalk", s.guideWalk ? "1" : "0");
+        WriteSetting(L"PoseFromGameRun", s.guideRun ? "1" : "0");
+        WriteSetting(L"PoseFromGameSprint", s.guideSprint ? "1" : "0");
+        WriteSetting(L"PoseFromGameSneak", s.guideSneak ? "1" : "0");
+        WriteSetting(L"PoseFromGameAir", s.guideAir ? "1" : "0");
+        WriteSetting(L"TopSpeed", number(s.topSpeed, 2));
+        WriteSetting(L"RunPlayback", number(s.runRate, 2));
+        WriteSetting(L"SprintPlayback", number(s.sprintRate, 2));
+        WriteSetting(L"KeepGameSpeed", number(s.keepSpeed, 2));
+        WriteSetting(L"AirGameAnimation", number(s.airGame, 2));
+        WriteSetting(L"ArmsGameAnimation", number(s.armsGame, 2));
+        WriteSetting(L"BackGameAnimation", number(s.backGame, 2));
+        WriteSetting(L"BackStraighten", number(s.straighten, 2));
+        WriteSetting(L"ArmsDown", number(s.armsDown, 2));
+        WriteSetting(L"SpeedUpHalflife", number(s.tuning.accelHalflife, 2));
+        WriteSetting(L"SlowDownHalflife", number(s.tuning.decelHalflife, 2));
+        WriteSetting(L"TurnHalflife", number(s.tuning.velocityHalflife, 2));
+        WriteSetting(L"TargetSeconds", number(s.tuning.horizon, 2));
+        WriteSetting(L"TargetPace", number(s.tuning.pace, 2));
+        WriteSetting(L"EarlyFrames", std::to_string(s.tuning.earlyFrames));
+        WriteSetting(L"MinTokens", std::to_string(s.tuning.minTokens));
+        WriteSetting(L"MaxTokens", std::to_string(s.tuning.maxTokens));
         WriteSetting(L"BackLean", number(s.posture.lean, 1));
         WriteSetting(L"ShoulderTurn", number(s.posture.shoulderTurn, 1));
         WriteSetting(L"ShoulderTilt", number(s.posture.shoulderTilt, 1));

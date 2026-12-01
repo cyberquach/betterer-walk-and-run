@@ -27,6 +27,13 @@ struct PostureInput {
 // How much slower a step is taken on a slope, as a factor on walking speed.
 float slopePace(float slope, float strength);
 
+// Takes this share (0..1) of the forward and backward tip out of the pelvis
+// and back, toward the plain upright of a stand: an arched or bowed back
+// straightened. Feet stay where they are.
+Pose straightened(const Pose& pose, float share);
+// Brings the upper arms this share (0..1) of the way down to hanging by the sides.
+Pose armsLowered(const Pose& pose, float share);
+
 class Posture {
 public:
     void reset() { *this = {}; }
