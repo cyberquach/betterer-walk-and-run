@@ -18,7 +18,7 @@ struct StyleTuning {
     float hipTurn = 5.0f;      // degrees the pelvis turns into each step
     float hipShift = 0.012f;   // metres the pelvis moves over the standing foot
     float hipLower = 0.012f;   // metres the hips ride lower, so the standing leg is never stretched straight
-    float chestCounter = 0.8f; // how much of the pelvis movement the chest undoes
+    float chestCounter = 0.2f; // how much of the pelvis movement the chest undoes
     float armsIn = 4.0f;       // degrees the arms come toward the body
 };
 

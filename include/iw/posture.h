@@ -10,10 +10,10 @@
 namespace iw {
 
 struct PostureTuning {
-    float lean = 0.0f;           // degrees the torso leans into a walk on level ground
-    float shoulderTurn = 0.0f;   // degrees the shoulders turn against the pelvis with each step
-    float shoulderTilt = 0.0f;   // degrees the shoulders dip toward the standing leg
-    float slope = 1.0f;          // how strongly hills show: lean, bent knees, slower steps; 0 off
+    float lean = 10.0f;          // degrees the torso leans into a walk on level ground
+    float shoulderTurn = 10.0f;  // degrees the shoulders turn against the pelvis with each step
+    float shoulderTilt = 5.0f;  // degrees the shoulders dip toward the standing leg
+    float slope = 2.0f;          // how strongly hills show: lean, bent knees, slower steps; 0 off
     float crouchDepth = 0.22f;   // metres the hips come down when sneaking
     float crouchLean = 26.0f;    // degrees the torso comes forward when sneaking
 };
@@ -26,13 +26,6 @@ struct PostureInput {
 
 // How much slower a step is taken on a slope, as a factor on walking speed.
 float slopePace(float slope, float strength);
-
-// Takes this share (0..1) of the forward and backward tip out of the pelvis
-// and back, toward the plain upright of a stand: an arched or bowed back
-// straightened. Feet stay where they are.
-Pose straightened(const Pose& pose, float share);
-// Brings the upper arms this share (0..1) of the way down to hanging by the sides.
-Pose armsLowered(const Pose& pose, float share);
 
 class Posture {
 public:

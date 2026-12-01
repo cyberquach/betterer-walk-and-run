@@ -116,6 +116,7 @@ static void coding() {
 static void walking() {
     Walker walker;
     walker.tuning.standSeconds = 1.0f;
+    walker.tuning.horizon = 1.0f;  // what the stand-in model takes the target to be away
     struct Flight { Request request; std::vector<float> motions; int tokens; double due; };
     std::vector<Flight> flights;
     const float dt = 1.0f / 60;
@@ -152,8 +153,9 @@ static void walking() {
             if (!wasOwning) {
                 startedAt = pose.rootXZ();
                 ownedFrom = now;
-                // Taking over continues the pose the game was showing.
-                CHECK((pose.rootXZ() - capsule).length() < 0.05f);
+                // Taking over continues the pose the game was showing. (The
+                // stand-in sets off at full speed, and its answer took 50 ms.)
+                CHECK((pose.rootXZ() - capsule).length() < 0.1f);
             } else {
                 worstStep = std::max(worstStep, (pose.root - last.root).length());
             }
