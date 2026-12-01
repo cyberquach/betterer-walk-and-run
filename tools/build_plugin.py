@@ -2,7 +2,7 @@
 """Build ImmersiveWalk.dll with MSVC (under Wine on Linux) and package it.
 
   tools/build_plugin.py            compile and link build/win/ImmersiveWalk.dll
-  tools/build_plugin.py package    also write dist/ImmersiveWalk-<version>.7z
+  tools/build_plugin.py package    also write dist/ImmersiveWalk-<version>.zip
 
 IW_DEPS points at a directory holding `commonlib/{prebuilt,support,fmt,msvc}`
 and `dml/` (the onnxruntime DirectML and DirectML NuGet packages). The package
@@ -14,6 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPS = Path(os.environ.get('IW_DEPS', ROOT / 'deps')).resolve()
@@ -117,10 +118,14 @@ def package():
         shutil.copy2(dll, assets)
     (stage / 'README.txt').write_text(
         (ROOT / 'dist-files/README.txt').read_text().replace('@VERSION@', label))
-    out = ROOT / 'dist' / f'{NAME}-{label}.7z'
+    # A .zip with SKSE/ at its top: Mod Organizer 2 and Vortex install it as it is.
+    out = ROOT / 'dist' / f'{NAME}-{label}.zip'
     out.parent.mkdir(exist_ok=True)
     out.unlink(missing_ok=True)
-    subprocess.run(['7z', 'a', '-mx=5', str(out), '.'], cwd=stage, check=True, stdout=subprocess.DEVNULL)
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for path in sorted(stage.rglob('*')):
+            if path.is_file():
+                archive.write(path, path.relative_to(stage).as_posix())
     print(out)
 
 

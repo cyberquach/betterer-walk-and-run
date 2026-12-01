@@ -44,6 +44,11 @@ docstring for the dependency layout):
 
     tools/build_plugin.py package
 
+Or everything in one step, patching the model if it is missing, to get
+`dist/ImmersiveWalk-<version>.zip` for Mod Organizer 2:
+
+    ./release.sh
+
 ## Status
 
 The core is covered by `tests/core_test.cc`, by the simulator against the real
