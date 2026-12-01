@@ -106,6 +106,11 @@ void solveLeg(Pose* pose, int side, Vec3 target) {
     pose->rot[c + 1] = toe;
 }
 
+float torsoTilt(const Positions& p) {
+    const Vec3 up = (p[kNeck1] - p[kHips]).normalized();
+    return std::acos(std::clamp(up.y, -1.0f, 1.0f)) * 180.0f / kPi;
+}
+
 float kneeAngle(const Positions& p, int side) {
     const int a = side ? kRightLeg : kLeftLeg;
     const Vec3 u = (p[a] - p[a + 1]).normalized(), l = (p[a + 2] - p[a + 1]).normalized();

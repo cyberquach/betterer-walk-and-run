@@ -6,6 +6,7 @@
 
 #include "iw/controller.h"
 #include "iw/ground.h"
+#include "iw/posture.h"
 #include "iw/retarget.h"
 #include "iw/style.h"
 
@@ -468,6 +469,46 @@ static void retarget() {
     CHECK(!configureRig(views.data(), s.parents.data(), s.rest.data(), count, &rig));
 }
 
+// Carriage: a crouch lowers the hips and leaves the feet alone, hills cost
+// pace, and a reach puts the hand on the thing with the feet where they were.
+void carriage() {
+    const Pose stand = standPose();
+    const Positions before = positionsOf(stand);
+    Posture posture;
+    PostureTuning tuning;
+    PostureInput input;
+    input.crouch = true;
+    Pose crouched = stand;
+    for (int i = 0; i < 120; ++i) crouched = posture.apply(stand, input, 1.0f / 60, tuning);
+    const Positions low = positionsOf(crouched);
+    CHECK(finite(crouched));
+    CHECK(std::fabs((before[kHips].y - low[kHips].y) - tuning.crouchDepth) < 0.03f);
+    for (int foot : {kLeftFoot, kRightFoot}) CHECK((low[foot] - before[foot]).length() < 0.005f);
+    CHECK(torsoTilt(low) > 10 && low[kHead].y < before[kHead].y - 0.15f);
+    for (int side = 0; side < 2; ++side) CHECK(kneeAngle(low, side) < 150);
+
+    CHECK(slopePace(0, 1) == 1.0f && slopePace(0.3f, 1) < 0.85f && slopePace(-0.3f, 1) < 0.95f && slopePace(-0.3f, 1) > slopePace(0.3f, 1));
+    CHECK(slopePace(0.3f, 0) == 1.0f);
+    Posture hill;
+    PostureInput climbing;
+    climbing.velocity = {0, 1.2f};
+    climbing.slope = 0.3f;
+    Pose leaning = stand;
+    for (int i = 0; i < 240; ++i) leaning = hill.apply(stand, climbing, 1.0f / 60, tuning);
+    CHECK(hill.lastLean() > 10 && positionsOf(leaning)[kHead].z > before[kHead].z + 0.05f);
+
+    for (const Vec3 object : {Vec3{-0.15f, 0.03f, 0.35f}, Vec3{0.2f, 0.4f, 0.4f}, Vec3{-0.1f, 0.9f, 0.45f}}) {
+        int hand = -1;
+        const Pose reach = reachPose(stand, object, &hand);
+        const Positions p = positionsOf(reach);
+        CHECK(finite(reach) && hand == (object.x > 0.04f ? 0 : 1));
+        CHECK((p[hand ? kRightHand : kLeftHand] - (object + Vec3{0, 0.04f, 0})).length() < 0.03f);
+        for (int foot : {kLeftFoot, kRightFoot}) CHECK((p[foot] - before[foot]).length() < 0.005f);
+        CHECK(p[kHips].y > 0.3f && kneeAngle(p, 0) > 25 && kneeAngle(p, 1) > 25);
+    }
+    std::printf("carriage: crouch lowers hips %.2f m, climb leans %.0f degrees\n", before[kHips].y - low[kHips].y, hill.lastLean());
+}
+
 int main() {
     coding();
     walking();
@@ -475,6 +516,7 @@ int main() {
     styling();
     ground();
     retarget();
+    carriage();
     if (failures) return std::printf("%d checks failed\n", failures), 1;
     std::printf("all core tests passed\n");
     return 0;

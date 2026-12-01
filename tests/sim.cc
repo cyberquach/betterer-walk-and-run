@@ -15,6 +15,7 @@
 #include "iw/controller.h"
 #include "iw/ground.h"
 #include "iw/runtime.h"
+#include "iw/posture.h"
 #include "iw/style.h"
 
 using namespace iw;
@@ -35,6 +36,13 @@ const std::vector<Segment> kTour = {
     {"strafe left", 4.0f, {-1, 0}, 90}, {"backward", 4.0f, {0, -1}, 90},  {"diagonal", 4.0f, {0.7f, 0.7f}, 90},
     {"turn right 180", 5.0f, {0, 1}, -90}, {"stop", 6.0f, {0, 0}, -90},
 };
+// Running, as the always-on mode does when the game is in run mode.
+const std::vector<Segment> kRun = {{"stand", 0.6f, {0, 0}, 0}, {"run forward", 8.0f, {0, 1}, 0}, {"run turn 90", 4.0f, {0, 1}, 90},
+                                   {"run strafe", 4.0f, {1, 0}, 90}, {"run back", 4.0f, {0, -1}, 90}, {"forward", 4.0f, {0, 1}, 90},
+                                   {"run forward", 4.0f, {0, 1}, 90}, {"stop", 3.0f, {0, 0}, 90}};
+// Walk up to something on the ground, pick it up, walk on.
+const std::vector<Segment> kReach = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"stop", 1.5f, {0, 0}, 0},
+                                     {"reach", 1.4f, {0, 0}, 0}, {"stop", 2.0f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}};
 const std::vector<Segment> kForward = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 12.0f, {0, 1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 // Mouse steering: the facing sweeps while walking.
 const std::vector<Segment> kSteer = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"sweep", 8.0f, {0, 1}, 360}, {"forward", 3.0f, {0, 1}, 360}};
@@ -102,7 +110,8 @@ int check(Runtime& runtime, const char* in, const char* outPath) {
 
 int main(int argc, char** argv) {
     if (argc < 3) return std::printf("usage: sim MODEL.onnx LIBONNXRUNTIME [options]\n"), 2;
-    float latency = 0.02f, styleAmount = 1.0f, fps = 60;
+    float latency = 0.02f, styleAmount = 1.0f, fps = 60, runSpeed = 3.7f;
+    bool crouch = false, hunched = false;
     std::string ground = "flat", script = "tour", dump;
     const char *checkIn = nullptr, *checkOut = nullptr;
     int threads = 4;
@@ -112,6 +121,9 @@ int main(int argc, char** argv) {
         if (a == "--latency") latency = std::stof(next());
         else if (a == "--style") styleAmount = std::stof(next());
         else if (a == "--fps") fps = std::stof(next());
+        else if (a == "--run-speed") runSpeed = std::stof(next());
+        else if (a == "--crouch") crouch = true;
+        else if (a == "--hunched") hunched = true;
         else if (a == "--ground") ground = next();
         else if (a == "--script") script = next();
         else if (a == "--dump") dump = next();
@@ -123,10 +135,15 @@ int main(int argc, char** argv) {
     if (!runtime.load(argv[1], argv[2], false, 0, false, threads)) return std::printf("%s\n", runtime.status().c_str()), 1;
     if (checkIn) return check(runtime, checkIn, checkOut);
 
-    const std::vector<Segment>& segments = script == "forward" ? kForward : script == "steer" ? kSteer : kTour;
+    const std::vector<Segment>& segments = script == "forward" ? kForward : script == "steer" ? kSteer : script == "run" ? kRun : script == "reach" ? kReach : kTour;
     Walker walker;
     Stylist stylist;
     FootGround feet;
+    Posture posture;
+    PostureTuning carriage;
+    const Tuning walking;
+    float handMiss = -1, reachLow = 9, reachSlide = 0;
+    int reachHand = 1;
     StyleTuning style;
     style.amount = styleAmount;
     std::ofstream out;
@@ -140,12 +157,12 @@ int main(int argc, char** argv) {
     double modelMs = 0;
     int runs = 0;
     float previousFacing = 0;
-    std::printf("%-16s %6s %6s %7s %7s %6s %6s %6s %6s %6s %5s\n", "segment", "asked", "moved", "heading", "gap cm", "slide", "knee-", "knee+", "hips", "float", "gens");
+    std::printf("%-16s %6s %6s %7s %7s %6s %6s %6s %6s %6s %5s %5s\n", "segment", "asked", "moved", "heading", "gap cm", "slide", "knee-", "knee+", "hips", "float", "tilt", "gens");
 
     for (const Segment& segment : segments) {
         const int frames = static_cast<int>(segment.seconds * fps);
         // Per-segment measurements, over its second half so starts and stops do not blur them.
-        float moved = 0, headingError = 0, gapSum = 0, slide = 0, slideTime = 0, kneeLow = 180, kneeHigh = 0, hipsSum = 0, floatSum = 0;
+        float moved = 0, headingError = 0, gapSum = 0, slide = 0, slideTime = 0, kneeLow = 180, kneeHigh = 0, hipsSum = 0, floatSum = 0, tiltSum = 0;
         int counted = 0;
         const std::uint64_t generationsBefore = walker.stats().generations;
         Positions last{};
@@ -158,7 +175,25 @@ int main(int argc, char** argv) {
             input.move = segment.move;
             input.facing = facing;
             input.active = true;
+            // Speeds as the plugin sets them: running, sneaking, and slower on a slope.
+            const bool running = std::strncmp(segment.name, "run", 3) == 0;
+            const float pace = slopePace(posture.slope(), carriage.slope) * (crouch ? 0.6f : 1.0f);
+            walker.tuning.forwardSpeed = (running ? runSpeed : walking.forwardSpeed) * pace;
+            walker.tuning.backSpeed = (running ? runSpeed * 0.6f : walking.backSpeed) * pace;
+            walker.tuning.strafeSpeed = (running ? runSpeed * 0.75f : walking.strafeSpeed) * pace;
             walker.setInput(input);
+            const bool reaching = std::strcmp(segment.name, "reach") == 0 && f < frames * 0.75f;
+            static Vec3 object;
+            if (walker.owning() && !walker.reaching()) {
+                const Pose here = walker.sample(now);
+                const float yaw = headingOf(here);
+                object = Vec3{here.root.x, 0.05f, here.root.z} + Vec3{std::sin(yaw), 0, std::cos(yaw)} * 0.45f + Vec3{std::cos(yaw), 0, -std::sin(yaw)} * -0.15f;
+                if (reaching) {
+                    const Pose standing = placed(standPose(), yaw, here.rootXZ());
+                    walker.reach(reachPose(standing, object, &reachHand), standing);
+                }
+            }
+            if (!reaching && walker.reaching()) walker.endReach();
             // Deliveries the "worker" has finished by now.
             for (size_t i = 0; i < flights.size();) {
                 if (flights[i].due > now) { ++i; continue; }
@@ -181,9 +216,13 @@ int main(int argc, char** argv) {
             if (!walker.owning()) {
                 // The "game" shows its idle: the stand, where the capsule is. As in the game,
                 // this comes after the controller has been asked for a request.
-                walker.observeNative(now, placed(standPose(), facing, capsule));
+                // Or a landing from a jump: knees bent, bent over.
+                Pose idle = placed(standPose(), facing, capsule);
+                if (hunched) idle = reachPose(idle, Vec3{capsule.x, 0.45f, capsule.z} + Vec3{std::sin(facing), 0, std::cos(facing)} * 0.4f, nullptr);
+                walker.observeNative(now, idle);
                 stylist.reset();
                 feet.reset();
+                posture.reset();
             }
             Pose shown = walker.owning() ? walker.sample(now) : placed(standPose(), facing, capsule);
             const Pose raw = shown;
@@ -193,7 +232,22 @@ int main(int argc, char** argv) {
                 capsule = capsule + drive * dt;
                 const Vec2 off = shown.rootXZ() - capsule;
                 if (off.length() > 0.3f) walker.shift(off * (-(off.length() - 0.3f) / off.length()));
+                if (walker.reaching()) reachLow = std::min(reachLow, shown.root.y);
                 shown = stylist.apply(shown, walker.velocity(now), dt, style);
+                PostureInput carry;
+                carry.velocity = walker.velocity(now);
+                carry.crouch = crouch;
+                if (carry.velocity.length() > 0.05f) {
+                    const Vec2 way = carry.velocity.normalized();
+                    carry.slope = (terrain(ground == "stairs" ? "flat" : ground, capsule + way * 0.5f) - terrain(ground == "stairs" ? "flat" : ground, capsule - way * 0.5f)) * std::min(carry.velocity.length() / 0.5f, 1.0f);
+                }
+                shown = posture.apply(shown, carry, dt, carriage);
+                if (const float weight = walker.reachWeight(now); weight > 0) {
+                    // The styling moved the arm; the hand still has to arrive.
+                    Pose onIt = shown;
+                    solveArm(&onIt, reachHand, object + Vec3{0, 0.04f, 0});
+                    shown = blend(shown, onIt, weight);
+                }
                 capsuleHeight += (terrain(ground, capsule) - capsuleHeight) * (1 - decay(dt, 0.08f));
                 const FootPoints points = footPoints(shown);
                 FootHeights heights;
@@ -202,6 +256,12 @@ int main(int argc, char** argv) {
                     heights.toe[side] = terrain(ground, points.toe[side]) - capsuleHeight;
                 }
                 shown = feet.apply(shown, heights, dt, 1.0f);
+                if (walker.reached(now) && handMiss < 0) {
+                    // The moment the thing would be picked up.
+                    const Positions at = positionsOf(shown);
+                    const Vec3 grip = object + Vec3{0, 0.04f, 0};
+                    handMiss = std::min((at[kRightHand] - grip).length(), (at[kLeftHand] - grip).length());
+                }
                 shown.root.y += capsuleHeight;
             }
             const Positions p = positionsOf(shown);
@@ -220,6 +280,7 @@ int main(int argc, char** argv) {
                 gapSum += std::fabs((p[kLeftFoot] - p[kRightFoot]).dot(left));
                 headingError += std::fabs(wrapAngle(across - facing));
                 hipsSum += p[kHips].y - capsuleHeight;
+                tiltSum += torsoTilt(positionsOf(raw));
                 for (int side = 0; side < 2; ++side) {
                     const int foot = side ? kRightFoot : kLeftFoot;
                     const float knee = kneeAngle(p, side);
@@ -249,11 +310,13 @@ int main(int argc, char** argv) {
         const float half = segment.seconds * 0.5f;
         const float n = static_cast<float>(std::max(counted, 1));
         const float planted = std::max(slideTime, 1e-3f);
-        std::printf("%-16s %6.2f %6.2f %7.1f %7.1f %6.3f %6.0f %6.0f %6.3f %6.3f %5llu%s\n", segment.name, asked, moved / half,
+        std::printf("%-16s %6.2f %6.2f %7.1f %7.1f %6.3f %6.0f %6.0f %6.3f %6.3f %5.1f %5llu%s\n", segment.name, asked, moved / half,
                     headingError / n * 180 / kPi, gapSum / n * 100, slide / planted, kneeLow, kneeHigh, hipsSum / n,
-                    floatSum / std::max(slideTime / dt, 1.0f), static_cast<unsigned long long>(walker.stats().generations - generationsBefore),
+                    floatSum / std::max(slideTime / dt, 1.0f), tiltSum / n, static_cast<unsigned long long>(walker.stats().generations - generationsBefore),
                     walker.owning() ? "" : (std::string("  [game: ") + walker.lastRelease() + "]").c_str());
     }
+    if (handMiss >= 0) std::printf("\nreach: hand arrived %.3f m from the object; hips came down to %.2f m\n", handMiss, reachLow);
+    (void)reachSlide;
     const auto& s = walker.stats();
     std::printf("\ngenerations %llu, rejected %llu, late %llu, takeovers %llu; model %.0f ms per run on %d CPU threads; "
                 "simulated delay %.0f ms, lead %.0f ms\n",
@@ -261,6 +324,6 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(s.late), static_cast<unsigned long long>(s.takeovers), modelMs / std::max(runs, 1), threads,
                 latency * 1000, s.lead * 1000);
     std::printf("columns: asked/moved m/s; heading error degrees; ankle gap cm; slide = planted-foot speed m/s; knee angle range; "
-                "hip height m; float = planted ankle above ground m\n");
+                "hip height m; float = planted ankle above ground m; tilt = the model's torso off vertical, degrees\n");
     return 0;
 }

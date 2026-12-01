@@ -49,6 +49,8 @@ bool finite(const Pose& pose);
 // keeps bending the way it does now and the foot keeps its global rotation.
 // side: 0 left, 1 right.
 void solveLeg(Pose* pose, int side, Vec3 ankle);
+// Degrees the line from hips to neck is off vertical: a few in a walk, more when bent over.
+float torsoTilt(const Positions& positions);
 // Interior knee angle in degrees, 180 for a straight leg.
 float kneeAngle(const Positions& positions, int side);
 

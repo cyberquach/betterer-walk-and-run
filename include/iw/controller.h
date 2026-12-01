@@ -47,6 +47,9 @@ struct Request {
     float facing = 0;
     int gait = -1;     // which pace it was generated with, -1 while the input was still changing
     bool first = false;
+    bool reach = false;  // generated to arrive in `target`, a whole pose
+    bool rise = false;   // coming back up from a reach, to `target`
+    Pose target;
 };
 
 class Walker {
@@ -66,6 +69,22 @@ public:
     void deliver(const Request& request, const float* motions, int tokens, double now);
     void failed(const Request& request, double now);
     void release(const char* why);
+    // Reaching for something: while set, the next clip is generated to arrive
+    // in `target` (a whole pose, standing where the body stands) and is held
+    // there. Cleared, the body is generated back up into `standing`, and
+    // walks on from that.
+    void reach(const Pose& target, const Pose& standing) {
+        reach_ = target;
+        rise_ = standing;
+        reachShift_ = shift_;
+        reaching_ = true;
+    }
+    void endReach() { reaching_ = false; }
+    bool reaching() const { return reaching_ || clip_.reach || queued_.reach || clip_.rise || queued_.rise; }
+    // 0 standing, 1 arrived: how far into the reach the body is shown.
+    float reachWeight(double now) const;
+    // True once the pose asked for has been arrived at.
+    bool reached(double now) const { return clip_.reach && now >= clip_.end() - kDt; }
     // Moves everything generated so far; keeps the body near the capsule.
     void shift(Vec2 by);
 
@@ -84,7 +103,7 @@ public:
         float remaining = 0;   // seconds of clip left
         float asked = 0;       // speed wanted, m/s
         float generated = 0;   // speed of the clip now playing, m/s
-        float pace[3] = {1, 1, 1};  // forward, backward, sideways: how far ahead targets are set to get the speed asked
+        float pace[6] = {1, 1, 1, 1, 1, 1};  // forward, backward, sideways, then the same running: how far ahead targets are set to get the speed asked
         float turnRate = 0;    // radians per second the facing is turning at
     };
     const Stats& stats() const { return stats_; }
@@ -102,6 +121,7 @@ private:
         std::vector<Contacts> contacts;
         Vec2 velocity;
         float facing = 0;
+        bool reach = false, rise = false;
         bool valid() const { return frames.size() >= 2; }
         double end() const { return start + (static_cast<double>(frames.size()) - 1) * kDt; }
         Pose sample(double time) const;
@@ -115,10 +135,12 @@ private:
     Clip clip_, queued_;
     std::deque<std::pair<double, Pose>> native_;
     float velocityX_ = 0, velocityZ_ = 0, accelX_ = 0, accelZ_ = 0;
-    float pace_[3] = {0.97f, 1.25f, 1.25f}, lastFacing_ = 0, turnRate_ = 0;
+    float pace_[6] = {0.97f, 1.25f, 1.25f, 1.0f, 1.1f, 1.1f}, lastFacing_ = 0, turnRate_ = 0;
     double last_ = -1, requested_ = -1e9, stoodSince_ = -1, pendingSince_ = 0;
     std::uint64_t nextId_ = 1, pending_ = 0;
-    Vec2 shift_;
+    Vec2 shift_, reachShift_;
+    Pose reach_, rise_;
+    bool reaching_ = false;
     std::uint32_t splice_ = 0;
     Stats stats_;
     const char* lastRelease_ = "";

@@ -16,6 +16,7 @@
 
 #include "iw/controller.h"
 #include "iw/ground.h"
+#include "iw/posture.h"
 #include "iw/retarget.h"
 #include "iw/style.h"
 #include "iw/worker.h"
@@ -35,6 +36,10 @@ struct Settings {
     bool driveCapsule = true;
     bool keepNativeHead = true;
     bool footRays = true;
+    bool sneak = true;           // also generated while sneaking
+    bool pickUp = true;          // reach down for things picked up
+    float runSpeed = 3.7f;       // metres per second when the game is in run mode
+    float sneakPace = 0.6f;      // sneaking speed as a share of walking speed
     float blendSeconds = 0.3f;
     float ground = 1.0f;  // how much of the measured ground the feet and hips follow
     bool useDirectML = true;
@@ -43,6 +48,7 @@ struct Settings {
     int cpuThreads = 4;
     Tuning tuning;
     StyleTuning style;
+    PostureTuning posture;
 } g_settings;
 std::atomic<bool> g_hotkeyOn{false};
 std::filesystem::path g_directory, g_ini;
@@ -65,6 +71,16 @@ void LoadSettings() {
     s.driveCapsule = ReadInt(L"DriveCapsule", 1) != 0;
     s.keepNativeHead = ReadInt(L"KeepNativeHead", 1) != 0;
     s.footRays = ReadInt(L"FootRaycasts", 1) != 0;
+    s.sneak = ReadInt(L"Sneaking", 1) != 0;
+    s.pickUp = ReadInt(L"PickUpReach", 1) != 0;
+    s.runSpeed = ReadFloat(L"RunSpeed", s.runSpeed, 2.2f, 4.2f);
+    s.sneakPace = ReadFloat(L"SneakPace", s.sneakPace, 0.3f, 1.0f);
+    s.posture.lean = ReadFloat(L"BackLean", s.posture.lean, 0.0f, 10.0f);
+    s.posture.shoulderTurn = ReadFloat(L"ShoulderTurn", s.posture.shoulderTurn, 0.0f, 10.0f);
+    s.posture.shoulderTilt = ReadFloat(L"ShoulderTilt", s.posture.shoulderTilt, 0.0f, 5.0f);
+    s.posture.slope = ReadFloat(L"SlopeEffort", s.posture.slope, 0.0f, 2.0f);
+    s.posture.crouchDepth = ReadFloat(L"SneakDepth", s.posture.crouchDepth, 0.05f, 0.35f);
+    s.posture.crouchLean = ReadFloat(L"SneakLean", s.posture.crouchLean, 0.0f, 45.0f);
     s.blendSeconds = ReadFloat(L"BlendSeconds", s.blendSeconds, 0.05f, 1.0f);
     s.ground = ReadFloat(L"GroundAdapt", s.ground, 0.0f, 1.5f);
     s.useDirectML = ReadInt(L"UseDirectML", 1) != 0;
@@ -132,6 +148,7 @@ struct State {
     Walker walker;
     Stylist stylist;
     FootGround feet;
+    Posture posture;
     GroundSlope slope;
     double clock = 0;
     std::uint64_t lastTick = 0;
@@ -149,6 +166,18 @@ struct State {
     bool modeOn = false;
     const char* modeWhy = "not checked yet";
     std::uint64_t modeTick = 0;
+    bool running = false, sneaking = false;
+
+    // Something being picked up: the game's own pick-up waits until the hand is there.
+    RE::ObjectRefHandle pickUp;
+    std::int32_t pickUpCount = 0;
+    bool pickUpArg = false, pickUpSound = true;
+    enum class Reach { None, Asked, Down, Take } reach = Reach::None;
+    RE::NiPoint3 reachAt;      // the thing, world
+    Vec3 reachObject;          // the thing, metric space, height above the floor
+    int reachHand = 1;
+    double reachSince = 0;
+    std::uint64_t reaches = 0;
     FootPoints footPoints;        // where the feet were last shown, metric space
     bool haveFootPoints = false;
     FootHeights rayHeights;       // ground under them, metres above the capsule plane
@@ -184,6 +213,7 @@ using Generate = void (*)(RE::hkbGenerator*, const RE::hkbContext*, const void*,
 using Update = void (*)(RE::hkbBehaviorGraph*, const RE::hkbContext*, float);
 using SetVelocity = void (*)(RE::bhkCharacterController*, const RE::hkVector4&);
 using PlayerUpdate = void (*)(RE::PlayerCharacter*, float);
+using PickUp = void (*)(RE::PlayerCharacter*, RE::TESObjectREFR*, std::int32_t, bool, bool);
 
 constexpr std::array g_rootVtables = {
     RE::VTABLE_hkbBehaviorGraph[0],
@@ -202,6 +232,7 @@ std::array<Generate, g_rootVtables.size()> g_originalGenerate{};
 Update g_originalUpdate = nullptr;
 SetVelocity g_originalProxy = nullptr, g_originalRigid = nullptr;
 PlayerUpdate g_originalPlayerUpdate = nullptr;
+PickUp g_originalPickUp = nullptr;
 
 Xform ReadTransform(const RE::hkQsTransform& t) {
     alignas(16) float p[4], r[4], s[4];
@@ -280,7 +311,7 @@ const char* BodyBusy(RE::Actor* actor) {
     if (actor->IsInRagdollState() || state->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal) return "knocked down";
     if (state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal || actor->GetOccupiedFurniture()) return "sitting or using furniture";
     if (state->IsSwimming()) return "swimming";
-    if (state->IsSneaking()) return "sneaking";
+    if (state->IsSneaking() && !g_settings.sneak) return "sneaking (off in the settings)";
     if (state->IsSprinting()) return "sprinting";
     if (state->IsWeaponDrawn()) return "weapon or spell drawn";
     if (actor->IsInCombat()) return "in combat";
@@ -357,6 +388,14 @@ void OnPlayerUpdate(RE::PlayerCharacter* player, float delta) {
             if (!walking) why = "the game is in run mode (walk mode is the trigger)";
         }
     }
+    // Outside the walk-mode trigger the body is generated whatever the pace:
+    // running when the game would run.
+    bool running = false, sneaking = false;
+    if (!why) {
+        auto* state = player->AsActorState();
+        sneaking = state->IsSneaking();
+        running = g_settings.trigger != kWalkToggle && (player->IsMoving() ? state->IsRunning() : controls->data.running);
+    }
 
     // Ground under where the feet were last shown.
     State& s = g_state;
@@ -364,16 +403,34 @@ void OnPlayerUpdate(RE::PlayerCharacter* player, float delta) {
     RE::NiPoint3 anchor;
     float unitsToModel = 0;
     bool measure = false;
+    RE::ObjectRefHandle take;
+    std::int32_t takeCount = 0;
+    bool takeArg = false, takeSound = true;
     {
         std::lock_guard lock(s.mutex);
         s.move = move;
         s.modeOn = !why;
         s.modeWhy = why ? why : "";
         s.modeTick = GetTickCount64();
+        s.running = running;
+        s.sneaking = sneaking;
+        // The hand has arrived, or the reach was given up: now the thing is taken.
+        if (s.reach == State::Reach::Take) {
+            take = s.pickUp;
+            takeCount = s.pickUpCount;
+            takeArg = s.pickUpArg;
+            takeSound = s.pickUpSound;
+            s.pickUp = {};
+            s.reach = State::Reach::None;
+        }
         measure = g_settings.footRays && s.haveFootPoints && s.haveFrame && s.walker.owning() && s.unitsToModel > 0;
         points = s.footPoints;
         anchor = s.anchor;
         unitsToModel = s.unitsToModel;
+    }
+    if (take) {
+        if (auto object = take.get(); object && !object->IsDisabled() && !object->IsMarkedForDeletion())
+            g_originalPickUp(player, object.get(), takeCount, takeArg, takeSound);
     }
     if (!measure) return;
     auto* cell = player->GetParentCell();
@@ -401,6 +458,33 @@ void OnPlayerUpdate(RE::PlayerCharacter* player, float delta) {
     s.rayHeights.toe[1] = heights[3];
     for (int i = 0; i < 4; ++i) s.rayHit[i] = hit[i];
     s.rayTick = GetTickCount64();
+}
+
+// Picking something up while the body is generated: the body reaches for it
+// first, and the game's own pick-up runs when the hand is there.
+void OnPickUp(RE::PlayerCharacter* player, RE::TESObjectREFR* object, std::int32_t count, bool arg, bool sound) {
+    State& s = g_state;
+    bool held = false;
+    if (g_settings.enabled && g_settings.pickUp && player && object && object->Get3D()) {
+        std::lock_guard lock(s.mutex);
+        const RE::NiPoint3 at = object->GetPosition(), from = player->GetPosition();
+        const float reach = s.unitsToModel > 0 ? std::hypot(at.x - from.x, at.y - from.y) * s.unitsToModel : 1e9f;
+        // Only what is within a step and no higher than the chest; anything
+        // else is taken as the game always takes it.
+        const float height = (at.z - from.z) * s.unitsToModel;
+        if (s.reach == State::Reach::None && s.walker.owning() && !s.walker.reaching() && s.haveFrame && reach < 1.1f &&
+            height > -0.4f && height < 1.3f && GetTickCount64() - s.lastTick < 200) {
+            s.pickUp = object->GetHandle();
+            s.pickUpCount = count;
+            s.pickUpArg = arg;
+            s.pickUpSound = sound;
+            s.reachAt = at;
+            s.reach = State::Reach::Asked;
+            s.reachSince = s.clock;
+            held = true;
+        }
+    }
+    if (!held) g_originalPickUp(player, object, count, arg, sound);
 }
 
 // ------------------------------------------------------------ graph update
@@ -485,7 +569,40 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     input.move = s.move;
     input.facing = s.yaw;
     input.active = active;
-    s.walker.tuning = g_settings.tuning;
+    // Speeds: running when the game would run, slower sneaking, and slower
+    // again up or down a slope.
+    Tuning tuning = g_settings.tuning;
+    const float pace = slopePace(s.posture.slope(), g_settings.posture.slope) * (s.sneaking ? g_settings.sneakPace : 1.0f);
+    if (s.running && !s.sneaking) {
+        tuning.forwardSpeed = g_settings.runSpeed;
+        tuning.backSpeed = g_settings.runSpeed * 0.6f;
+        tuning.strafeSpeed = g_settings.runSpeed * 0.75f;
+    }
+    tuning.forwardSpeed *= pace;
+    tuning.backSpeed *= pace;
+    tuning.strafeSpeed *= pace;
+    s.walker.tuning = tuning;
+
+    // A pick-up: stand, go down to the thing, let the game take it, come up.
+    if (s.reach == State::Reach::Asked || s.reach == State::Reach::Down) {
+        input.move = {};
+        const bool lost = !s.walker.owning() || !active || s.clock - s.reachSince > 2.5;
+        if (lost || (s.reach == State::Reach::Down && s.walker.reached(s.clock))) {
+            s.walker.endReach();
+            s.reach = State::Reach::Take;
+        } else if (s.reach == State::Reach::Asked) {
+            const Pose here = s.walker.sample(s.clock);
+            const Pose standing = placed(standPose(), headingOf(here), here.rootXZ());
+            const Vec3 at = skyrimToModel({s.reachAt.x - s.anchor.x, s.reachAt.y - s.anchor.y, s.reachAt.z - position.z}) * s.unitsToModel;
+            // No further than the arm goes without a step.
+            Vec2 out = Vec2{at.x, at.z} - here.rootXZ();
+            if (out.length() > 0.5f) out = out * (0.5f / out.length());
+            s.reachObject = {here.root.x + out.x, std::max(at.y, 0.0f), here.root.z + out.z};
+            s.walker.reach(reachPose(standing, s.reachObject, &s.reachHand), standing);
+            s.reach = State::Reach::Down;
+            ++s.reaches;
+        }
+    }
     s.walker.setInput(input);
 
     const bool was = s.walker.owning();
@@ -597,7 +714,21 @@ Pose Shown(State& s, double now, float dt, bool continuous) {
         s.kneeLow = std::min(s.kneeLow, knee);
         s.kneeHigh = std::max(s.kneeHigh, knee);
     }
-    const Pose styled = s.stylist.apply(raw, s.walker.velocity(now), dt, g_settings.style);
+    const Vec2 velocity = s.walker.velocity(now);
+    Pose styled = s.stylist.apply(raw, velocity, dt, g_settings.style);
+    PostureInput carry;
+    carry.velocity = velocity;
+    carry.crouch = s.sneaking;
+    // The slope as the body meets it: along the way it is going.
+    if (const float speed = velocity.length(); speed > 0.05f)
+        carry.slope = s.slope.gradient().dot(velocity) / speed * std::min(speed / 0.5f, 1.0f);
+    styled = s.posture.apply(styled, carry, dt, g_settings.posture);
+    if (const float weight = s.walker.reachWeight(now); weight > 0) {
+        // The styling moved the arm; the hand still has to arrive.
+        Pose onIt = styled;
+        solveArm(&onIt, s.reachHand, s.reachObject + Vec3{0, 0.04f, 0});
+        styled = blend(styled, onIt, weight);
+    }
     s.footPoints = footPoints(styled);
     s.haveFootPoints = true;
     // Ground under each foot: measured where a ray found it, otherwise the
@@ -664,6 +795,7 @@ void ApplyPose(RE::hkbGenerator* generator, const RE::hkbContext* context, RE::h
         }
         s.stylist.reset();
         s.feet.reset();
+        s.posture.reset();
         s.haveFootPoints = false;
     }
     Channels target = nativeChannels;
@@ -751,7 +883,7 @@ RE::hkVector4 Steer(RE::bhkCharacterController* controller, const RE::hkVector4&
         return native;
     Vec2 drive = s.walker.velocity(s.clock) + (s.walker.sample(s.clock).rootXZ() - s.capsule) * 4.0f;
     if (!std::isfinite(drive.x) || !std::isfinite(drive.z)) return native;
-    if (drive.length() > 3.0f) drive = drive * (3.0f / drive.length());
+    if (drive.length() > 7.0f) drive = drive * (7.0f / drive.length());
     alignas(16) float v[4];
     _mm_store_ps(v, native.quad);
     RE::hkVector4 result = native;
@@ -820,6 +952,7 @@ void Install() {
     g_originalRigid = reinterpret_cast<SetVelocity>(rigid.write_vfunc(7, OnRigidVelocity));
     REL::Relocation<std::uintptr_t> player{RE::VTABLE_PlayerCharacter[0]};
     g_originalPlayerUpdate = reinterpret_cast<PlayerUpdate>(player.write_vfunc(0xAD, OnPlayerUpdate));
+    g_originalPickUp = reinterpret_cast<PickUp>(player.write_vfunc(0xCC, OnPickUp));
     if (auto* input = RE::BSInputDeviceManager::GetSingleton()) {
         static ToggleSink sink;
         input->AddEventSink(&sink);
@@ -869,7 +1002,7 @@ std::string AdapterName(int index) {
 }
 
 const char* TriggerName(int trigger) {
-    return trigger == kHotkey ? "the hotkey" : trigger == kAlways ? "always in third person" : "the game's walk mode (Caps Lock by default)";
+    return trigger == kHotkey ? "the hotkey, walking and running" : trigger == kAlways ? "always outside combat, walking and running" : "the game's walk mode (Caps Lock by default)";
 }
 
 void __stdcall RenderStatus() {
@@ -919,14 +1052,18 @@ void __stdcall RenderStatus() {
                      w.tokens, w.frames, w.remaining, w.lead * 1000, w.latency * 1000));
     Line(std::format("Generations {} ({} unusable, {} late); takeovers {}, hand-backs {}; frames written {}", w.generations,
                      w.rejected, w.late, w.takeovers, s.releases, s.written));
-    Line(std::format("Pace correction: forward {:.2f}, backward {:.2f}, sideways {:.2f}; turning {:+.0f} degrees/s", w.pace[0],
-                     w.pace[1], w.pace[2], w.turnRate * 180 / kPi));
+    Line(std::format("Pace correction: forward {:.2f}, backward {:.2f}, sideways {:.2f}, running {:.2f}; turning {:+.0f} degrees/s", w.pace[0],
+                     w.pace[1], w.pace[2], w.pace[3], w.turnRate * 180 / kPi));
     Line(std::format("Generated hips {:.2f} m from the capsule; pulled back {} times", s.bodyOff, s.leashed));
+    Line(std::format("Pace: {}{}; pick-ups reached for {}{}", s.running && !s.sneaking ? "running" : "walking", s.sneaking ? ", sneaking" : "",
+                     s.reaches, s.reach != State::Reach::None ? " (reaching now)" : ""));
 
     g_gui.separatorText("Styling and ground");
     Line(std::format("Style {:.2f}: pelvis drop {:+.1f} degrees, turn {:+.1f} degrees, ankles {:.0f} cm apart; knees {:.0f}..{:.0f} degrees",
                      g_settings.style.amount, s.stylist.lastDrop(), s.stylist.lastTurn(), s.stylist.ankleGap() * 100, s.kneeLow,
                      s.kneeHigh));
+    Line(std::format("Carriage: leaning {:+.1f} degrees, hips lowered {:.1f} cm, slope along the way {:+.0f}%", s.posture.lastLean(),
+                     s.posture.lastLower() * 100, s.posture.slope() * 100));
     const bool rays = g_settings.footRays && GetTickCount64() - s.rayTick < 250;
     const int hits = rays ? s.rayHit[0] + s.rayHit[1] + s.rayHit[2] + s.rayHit[3] : 0;
     Line(std::format("Ground: {}; slope under the capsule {:.0f}%", !g_settings.footRays ? "slope estimate only (foot rays are off)"
@@ -949,12 +1086,16 @@ void __stdcall RenderSettings() {
     if (g_gui.checkbox("Enabled", &s.enabled) && s.enabled) EnsureWorker();
     g_gui.sliderInt("Trigger", &s.trigger, 0, 2, s.trigger == kHotkey ? "hotkey" : s.trigger == kAlways ? "always" : "walk mode", 0);
     Line(std::format("Walking is generated in third person when: {}", s.trigger == kHotkey
-                                                                           ? std::format("toggled with the hotkey (scan code {}); now {}", s.hotkey, g_hotkeyOn.load() ? "on" : "off")
-                                                                           : s.trigger == kAlways ? std::string("always; the player then only walks")
+                                                                           ? std::format("toggled with the hotkey (scan code {}), walking and running; now {}", s.hotkey, g_hotkeyOn.load() ? "on" : "off")
+                                                                           : s.trigger == kAlways ? std::string("always outside combat; running is generated too")
                                                                                                   : std::string("the game's walk mode is on (Caps Lock by default)")));
     g_gui.sliderFloat("Forward speed (m/s)", &s.tuning.forwardSpeed, 0.5f, 2.2f, "%.2f", 0);
     g_gui.sliderFloat("Backward speed (m/s)", &s.tuning.backSpeed, 0.3f, 1.6f, "%.2f", 0);
     g_gui.sliderFloat("Sideways speed (m/s)", &s.tuning.strafeSpeed, 0.3f, 1.6f, "%.2f", 0);
+    g_gui.sliderFloat("Running speed (m/s; hotkey and always triggers)", &s.runSpeed, 2.2f, 4.2f, "%.2f", 0);
+    g_gui.checkbox("Also while sneaking", &s.sneak);
+    g_gui.sliderFloat("Sneaking speed (share of walking)", &s.sneakPace, 0.3f, 1.0f, "%.2f", 0);
+    g_gui.checkbox("Reach down for things picked up", &s.pickUp);
     g_gui.sliderFloat("Hand back to the game's idle after standing (s, 0 never)", &s.tuning.standSeconds, 0.0f, 30.0f, "%.0f", 0);
 
     g_gui.separatorText("Feminine styling");
@@ -967,6 +1108,14 @@ void __stdcall RenderSettings() {
     g_gui.sliderFloat("Hips lowered (m)", &s.style.hipLower, 0.0f, 0.04f, "%.3f", 0);
     g_gui.sliderFloat("Chest stays level (1 fully)", &s.style.chestCounter, 0.0f, 1.0f, "%.2f", 0);
     g_gui.sliderFloat("Arms toward the body (degrees)", &s.style.armsIn, 0.0f, 10.0f, "%.1f", 0);
+
+    g_gui.separatorText("Carriage");
+    g_gui.sliderFloat("Lean into the walk (degrees)", &s.posture.lean, 0.0f, 10.0f, "%.1f", 0);
+    g_gui.sliderFloat("Shoulders turn against the hips (degrees)", &s.posture.shoulderTurn, 0.0f, 10.0f, "%.1f", 0);
+    g_gui.sliderFloat("Shoulders dip toward the standing leg (degrees)", &s.posture.shoulderTilt, 0.0f, 5.0f, "%.1f", 0);
+    g_gui.sliderFloat("Effort on slopes: lean, bent knees, slower (0 off)", &s.posture.slope, 0.0f, 2.0f, "%.2f", 0);
+    g_gui.sliderFloat("Sneak: hips lowered (m)", &s.posture.crouchDepth, 0.05f, 0.35f, "%.2f", 0);
+    g_gui.sliderFloat("Sneak: lean forward (degrees)", &s.posture.crouchLean, 0.0f, 45.0f, "%.0f", 0);
 
     g_gui.separatorText("Behaviour");
     g_gui.checkbox("Capsule follows the generated walk", &s.driveCapsule);
@@ -983,6 +1132,16 @@ void __stdcall RenderSettings() {
         WriteSetting(L"BackSpeed", number(s.tuning.backSpeed, 2));
         WriteSetting(L"StrafeSpeed", number(s.tuning.strafeSpeed, 2));
         WriteSetting(L"StandSeconds", number(s.tuning.standSeconds, 0));
+        WriteSetting(L"RunSpeed", number(s.runSpeed, 2));
+        WriteSetting(L"Sneaking", s.sneak ? "1" : "0");
+        WriteSetting(L"SneakPace", number(s.sneakPace, 2));
+        WriteSetting(L"PickUpReach", s.pickUp ? "1" : "0");
+        WriteSetting(L"BackLean", number(s.posture.lean, 1));
+        WriteSetting(L"ShoulderTurn", number(s.posture.shoulderTurn, 1));
+        WriteSetting(L"ShoulderTilt", number(s.posture.shoulderTilt, 1));
+        WriteSetting(L"SlopeEffort", number(s.posture.slope, 2));
+        WriteSetting(L"SneakDepth", number(s.posture.crouchDepth, 2));
+        WriteSetting(L"SneakLean", number(s.posture.crouchLean, 0));
         WriteSetting(L"Style", number(s.style.amount, 2));
         WriteSetting(L"StyleNarrowWalk", number(s.style.trackWalk, 3));
         WriteSetting(L"StyleNarrowStand", number(s.style.trackStand, 3));
@@ -1050,6 +1209,8 @@ void OnMessage(SKSE::MessagingInterface::Message* message) {
         s.controller = nullptr;
         s.haveFrame = s.haveFootPoints = s.wasOwning = s.lastWrote = false;
         s.inertia.active = s.modelInertia.active = false;
+        s.pickUp = {};
+        s.reach = State::Reach::None;
         s.ownedSince = -1;
     }
     // Skyrim VR has no third person, and its player vtable is laid out differently.
