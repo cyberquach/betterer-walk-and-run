@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 set(ORT_INCLUDE "" CACHE PATH "Directory containing onnxruntime_c_api.h")
-add_library(iw_core STATIC src/core/soma.cc src/core/model.cc src/core/controller.cc src/core/style.cc
+add_library(iw_core STATIC src/core/soma.cc src/core/model.cc src/core/controller.cc src/core/targets.cc src/core/style.cc
   src/core/ground.cc src/core/posture.cc src/core/retarget.cc src/core/runtime.cc src/core/worker.cc)
 target_include_directories(iw_core PUBLIC include)
 target_include_directories(iw_core SYSTEM PRIVATE ${ORT_INCLUDE})

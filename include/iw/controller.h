@@ -14,6 +14,7 @@
 #include <deque>
 
 #include "iw/model.h"
+#include "iw/targets.h"
 
 namespace iw {
 
@@ -33,6 +34,16 @@ struct Tuning {
     int minTokens = 8, maxTokens = 14;  // clip length, in tokens of four frames
     float standSeconds = 4.0f;   // hand back to the game after standing this long; 0 never
     float maxLead = 0.45f;       // longest model delay planned for, seconds
+    // With a bank of target poses (see targets.h):
+    TargetTuning targets;
+    // How far ahead those are placed, in seconds of travel, and what share
+    // of the wanted travel is asked for: one pair walking, one from a jog up,
+    // eased between. A walk wants its target a whole stride on and falls a
+    // little short of it; a run wants it nearer and overshoots.
+    float walkHorizon = 1.3f, runHorizon = 1.0f;
+    float walkPace = 1.05f, runPace = 0.96f;
+    bool endOnTarget = true;     // the clip is eased to end exactly on the first target pose, as the demo's is
+    bool straighten = false;     // the context is still brought upright first, as it must be without a bank
 };
 
 struct Input {
@@ -40,6 +51,7 @@ struct Input {
     float facing = 0;  // model heading the character should face
     bool active = false;
     bool always = false;  // generated standing too: taken over without input, never handed back for standing
+    bool crouched = false;
 };
 
 struct Request {
@@ -55,6 +67,7 @@ struct Request {
     bool first = false;
     bool reach = false;  // generated to arrive in `target`, a whole pose
     bool rise = false;   // coming back up from a reach, to `target`
+    bool whole = false;  // steered by whole target poses, the first of them `target`
     Pose target;
     std::array<Pose, kContext - 1> lead;  // what was shown on the frames before `start`
 };
@@ -63,6 +76,9 @@ class Walker {
 public:
     enum class State { Native, Pending, Owning };
     Tuning tuning;
+    // The target poses to steer by; without them only the hips are steered
+    // and the model is left to choose the body.
+    const TargetBank* bank = nullptr;
 
     void reset();
     // The pose the game shows while the body is its own; the first clip continues it.
@@ -133,6 +149,7 @@ private:
         Pose sample(double time) const;
     };
     Vec2 inputVelocity() const;
+    bool straightening() const { return tuning.straighten || !(bank && bank->loaded()); }
     bool history(double now, Pose* context) const;
     void fill(double now, double start, const Pose* context, bool first, Request* request);
 

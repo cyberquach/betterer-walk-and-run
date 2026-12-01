@@ -12,8 +12,11 @@ generated motion. A styling pass gives the walk a feminine flavour.
 - `src/core/controller.cc` is the controller, modelled on MotionBricks' Scene
   Preview demo: input is smoothed by springs into a wanted velocity, a target
   for the hips is placed a second or so ahead along it, and the model generates
-  the motion from the last four poses shown to that target, choosing every
-  pose itself. A new clip is generated before the current one ends or when the
+  the motion from the last four poses shown to that target. As in the demo,
+  the target is four whole poses out of the walk, jog, run or crouch clip
+  for that speed (`src/core/targets.cc`, baked by `tools/make_targets.py` into
+  `models/targets.bin`); without that file only the hips are steered and the
+  model chooses every pose itself, which is steady at a walk and not at a run. A new clip is generated before the current one ends or when the
   input changes. Generation runs on a worker thread; requests are made for a
   moment slightly ahead so the answer arrives in time. Sprinting, jumps and
   falls are left to the game's animation.
@@ -47,6 +50,12 @@ The plugin and the install archive (MSVC, natively or under Wine; see the
 docstring for the dependency layout):
 
     tools/build_plugin.py package
+
+The target poses, from the sample clips in NVIDIA's checkout (evaluation
+licence: for your own build, not for redistribution; `IW_PUBLIC=1` leaves
+them out of the package):
+
+    tools/make_targets.py <motionbricks> models/targets.bin
 
 Or everything in one step, patching the model if it is missing, to get
 `dist/ImmersiveWalk-<version>.zip` for Mod Organizer 2:

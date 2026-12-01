@@ -7,6 +7,7 @@
 #
 # MOTIONBRICKS  NVIDIA's motionbricks checkout, for the model (default ../motionbricks-release)
 # IW_DEPS       CommonLib, MSVC and DirectML packages (see tools/build_plugin.py)
+# IW_PUBLIC     set to leave targets.bin out (it is baked from NVIDIA's evaluation-only sample clips)
 # IW_BUILD      build number, the fourth part of the version (default 1)
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
@@ -29,6 +30,13 @@ if [ ! -f "$model" ]; then
     fi
     echo "Patching the model for DirectML..."
     "$python" tools/patch_onnx_dml.py "$source" "$model" --verify
+fi
+
+# The poses the demo steers with, from its sample clips. Without them the mod
+# still works, steering the hips only.
+if [ ! -f models/targets.bin ] && [ -d "${MOTIONBRICKS:-../motionbricks-release}/assets/motions/soma" ]; then
+    echo "Baking the target poses..."
+    "$python" tools/make_targets.py "${MOTIONBRICKS:-../motionbricks-release}" models/targets.bin >/dev/null
 fi
 
 echo "Building and packaging..."

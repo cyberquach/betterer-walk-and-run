@@ -2,6 +2,7 @@ build/
 dist/
 .venv/
 models/*.onnx
+models/*.bin
 __pycache__/
 *.pyc
 out/

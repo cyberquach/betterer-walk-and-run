@@ -2,6 +2,8 @@
 // coding, the walk controller against a stand-in model, styling, ground
 // fitting and the Skyrim retarget on a synthetic skeleton.
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "iw/controller.h"
@@ -511,6 +513,57 @@ void carriage() {
     std::printf("carriage: crouch lowers hips %.2f m, climb leans %.0f degrees\n", before[kHips].y - low[kHips].y, hill.lastLean());
 }
 
+// The target poses: read back as written, blended by speed, and moving at the speed asked for.
+static void targets() {
+    static const char* names[] = {"stand", "walk", "jog", "run", "idle", "forward", "backward", "left", "right",
+                                  "crouch", "crouchfwd", "crouchback", "crouchleft", "crouchright"};
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "iw_core_test_targets.bin";
+    {
+        std::ofstream file(path, std::ios::binary);
+        const std::int32_t count = 14;
+        file.write("IWT1", 4).write(reinterpret_cast<const char*>(&count), 4);
+        for (int n = 0; n < count; ++n) {
+            char name[24] = {};
+            std::snprintf(name, sizeof name, "%s", names[n]);
+            const float speed = 0;
+            file.write(name, 24).write(reinterpret_cast<const char*>(&speed), 4);
+            // Each entry travels its own way at 1.5 m/s, hips at a height that names it.
+            const Vec2 way = n == 6 || n == 11 ? Vec2{0, -1} : n == 7 || n == 12 ? Vec2{1, 0} : n == 8 || n == 13 ? Vec2{-1, 0} : Vec2{0, 1};
+            const bool still = n == 0 || n == 4 || n == 9;
+            for (int i = 0; i < kTargets; ++i) {
+                Pose pose = standPose();
+                pose.root = {way.x * 0.05f * i * !still, 0.5f + 0.01f * n, way.z * 0.05f * i * !still};
+                file.write(reinterpret_cast<const char*>(&pose.root), 12);
+                for (const Quat& q : pose.rot) file.write(reinterpret_cast<const char*>(&q), 16);
+            }
+        }
+    }
+    TargetBank bank;
+    std::string why;
+    CHECK(bank.load(path, &why));  // target poses load
+    std::filesystem::remove(path);
+    TargetBank none;
+    CHECK(!none.load(path, &why) && !none.loaded());  // a missing target file is reported
+    const TargetTuning tuning;
+    auto near = [](float a, float b, float within) { return std::fabs(a - b) <= within; };
+    auto travel = [](const TargetBank::Four& f) { return (f[kTargets - 1].rootXZ() - f[0].rootXZ()) * (1.0f / ((kTargets - 1) * kDt)); };
+    TargetBank::Four four;
+    // Standing, walking, between jog and run: the poses blended, the speed as asked.
+    CHECK(bank.poses({0, 0}, false, tuning, &four) && travel(four).length() < 1e-4f && near(four[0].root.y, 0.50f, 1e-4f));  // standing target stands
+    CHECK(bank.poses({0, tuning.walkAt}, false, tuning, &four) && near(four[0].root.y, 0.51f, 1e-4f));  // the walk pose is whole at walking speed
+    CHECK(near(travel(four).z, tuning.walkAt, 1e-3f) && std::fabs(travel(four).x) < 1e-3f);  // and travels at it
+    const float between = (tuning.jogAt + tuning.runAt) / 2;
+    CHECK(bank.poses({0, between}, false, tuning, &four) && near(four[0].root.y, 0.525f, 1e-4f) && near(travel(four).z, between, 1e-3f));  // jog and run blend by speed
+    // A little aside is still ahead, heading the way the travel goes.
+    CHECK(bank.poses({0.3f, 1.2f}, false, tuning, &four) && near(travel(four).x, 0.3f, 1e-3f) && near(travel(four).z, 1.2f, 1e-3f));  // travel a little aside keeps the forward poses
+    // Sideways at a walk there is no fitting clip; at a run there is.
+    CHECK(!bank.poses({1.0f, 0}, false, tuning, &four));  // a sideways walk is left to the model
+    CHECK(bank.poses({2.5f, 0}, false, tuning, &four) && near(travel(four).x, 2.5f, 1e-3f));  // a sideways run has its poses
+    CHECK(bank.poses({0, -1.0f}, true, tuning, &four) && near(travel(four).z, -1.0f, 1e-3f) && four[0].root.y > 0.59f);  // crouched poses at any speed
+    const TargetBank::Four turned = placedTargets(four, kPi / 2, {3, 4});
+    CHECK(near(turned[0].root.x, 3, 1e-4f) && near(turned[0].root.z, 4, 1e-4f) && near(travel(turned).x, -1.0f, 1e-3f));  // targets are placed and turned together
+}
+
 int main() {
     coding();
     walking();
@@ -519,6 +572,7 @@ int main() {
     ground();
     retarget();
     carriage();
+    targets();
     if (failures) return std::printf("%d checks failed\n", failures), 1;
     std::printf("all core tests passed\n");
     return 0;

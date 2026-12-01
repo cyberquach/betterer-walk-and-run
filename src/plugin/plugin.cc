@@ -37,6 +37,8 @@ struct Settings {
     bool keepNativeHead = true;
     bool footRays = true;
     bool sneak = true;           // also generated while sneaking
+    bool clipTargets = true;     // steer by the demo's own target poses, when they are installed
+    bool sneakClips = true;      // and sneak by its crouched ones, instead of lowering the walk
     bool pickUp = true;          // reach down for things picked up
     float runSpeed = 3.7f;       // metres per second when the game is in run mode
     float sneakPace = 1.0f;      // sneaking speed as a share of walking speed
@@ -72,6 +74,8 @@ void LoadSettings() {
     s.keepNativeHead = ReadInt(L"KeepNativeHead", 1) != 0;
     s.footRays = ReadInt(L"FootRaycasts", 1) != 0;
     s.sneak = ReadInt(L"Sneaking", 1) != 0;
+    s.clipTargets = ReadInt(L"ClipTargets", 1) != 0;
+    s.sneakClips = ReadInt(L"SneakClips", 1) != 0;
     s.pickUp = ReadInt(L"PickUpReach", 1) != 0;
     s.tuning.accelHalflife = ReadFloat(L"SpeedUpHalflife", s.tuning.accelHalflife, 0.05f, 1.5f);
     s.tuning.decelHalflife = ReadFloat(L"SlowDownHalflife", s.tuning.decelHalflife, 0.05f, 1.5f);
@@ -176,6 +180,7 @@ struct State {
     const char* modeWhy = "not checked yet";
     std::uint64_t modeTick = 0;
     bool running = false, sneaking = false, midair = false;
+    bool crouchClips = false;  // sneaking, and generated crouched rather than lowered afterwards
 
     // Something being picked up: the game's own pick-up waits until the hand is there.
     RE::ObjectRefHandle pickUp;
@@ -214,6 +219,7 @@ struct State {
 } g_state;
 
 std::atomic<Worker*> g_worker{nullptr};
+TargetBank g_targets;  // loaded once with the model, then only read
 std::atomic<std::uint64_t> g_nextReport{0};
 std::string g_device = "not started";
 
@@ -647,6 +653,9 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     tuning.backSpeed *= pace;
     tuning.strafeSpeed *= pace;
     s.walker.tuning = tuning;
+    s.walker.bank = g_settings.clipTargets && g_targets.loaded() ? &g_targets : nullptr;
+    s.crouchClips = s.sneaking && g_settings.sneakClips && s.walker.bank;
+    input.crouched = s.crouchClips;
 
     // A pick-up: stand, go down to the thing, let the game take it, come up.
     if (s.reach == State::Reach::Asked || s.reach == State::Reach::Down) {
@@ -789,7 +798,7 @@ Pose Shown(State& s, double now, float dt, bool continuous) {
     Pose styled = s.stylist.apply(raw, velocity, dt, g_settings.style);
     PostureInput carry;
     carry.velocity = velocity;
-    carry.crouch = s.sneaking;
+    carry.crouch = s.sneaking && !s.crouchClips;
     // The slope as the body meets it: along the way it is going.
     if (const float speed = velocity.length(); speed > 0.05f)
         carry.slope = s.slope.gradient().dot(velocity) / speed * std::min(speed / 0.5f, 1.0f);
@@ -1011,6 +1020,9 @@ void EnsureWorker() {
     options.cpuThreads = g_settings.cpuThreads;
     g_worker = new Worker(options, Deliver, [](const std::string& text) { SKSE::log::info("{}", text); });
     SKSE::log::info("loading the model from {}", g_directory.string());
+    std::string why;
+    if (g_targets.load(g_directory / L"targets.bin", &why)) SKSE::log::info("target poses loaded: walking, running and sneaking are steered by whole poses");
+    else SKSE::log::info("targets.bin: {}; only the hips are steered and the model chooses the body", why);
 }
 
 void Install() {
@@ -1121,6 +1133,9 @@ void __stdcall RenderStatus() {
     Line(std::format("Last hand-back to the game: {}", *s.walker.lastRelease() ? s.walker.lastRelease() : "none"));
 
     g_gui.separatorText("Controller");
+    Line(!g_targets.loaded() ? "Steering: the hips only (targets.bin is not installed); the model chooses the body"
+         : !g_settings.clipTargets ? "Steering: the hips only (target poses are off in the settings)"
+         : std::format("Steering: by the demo's target poses{}", s.crouchClips ? ", crouched" : ""));
     Line(std::format("Input: strafe {:+.2f}, forward {:+.2f}; speed asked {:.2f} m/s, generated {:.2f} m/s", s.move.x, s.move.z,
                      w.asked, w.generated));
     Line(std::format("Clip: {} tokens, {} frames, {:.2f} s left; requested {:.0f} ms ahead; model answers in {:.0f} ms",
@@ -1184,6 +1199,8 @@ void __stdcall RenderSettings() {
 
     g_gui.separatorText("Sneaking, pick-ups, standing");
     g_gui.checkbox("Also while sneaking", &s.sneak);
+    g_gui.checkbox("Steer by the demo's target poses (needs targets.bin)", &s.clipTargets);
+    g_gui.checkbox("Sneak by the demo's crouched poses", &s.sneakClips);
     g_gui.sliderFloat("Sneaking speed (share of walking)", &s.sneakPace, 0.3f, 1.0f, "%.2f", 0);
     g_gui.checkbox("Reach down for things picked up", &s.pickUp);
     g_gui.sliderFloat("Walk-mode trigger: hand back to the game's idle after standing (s, 0 never)", &s.tuning.standSeconds, 0.0f, 30.0f, "%.0f", 0);
@@ -1224,6 +1241,8 @@ void __stdcall RenderSettings() {
         WriteSetting(L"StandSeconds", number(s.tuning.standSeconds, 0));
         WriteSetting(L"RunSpeed", number(s.runSpeed, 2));
         WriteSetting(L"Sneaking", s.sneak ? "1" : "0");
+        WriteSetting(L"ClipTargets", s.clipTargets ? "1" : "0");
+        WriteSetting(L"SneakClips", s.sneakClips ? "1" : "0");
         WriteSetting(L"SneakPace", number(s.sneakPace, 2));
         WriteSetting(L"PickUpReach", s.pickUp ? "1" : "0");
         WriteSetting(L"SpeedUpHalflife", number(s.tuning.accelHalflife, 2));

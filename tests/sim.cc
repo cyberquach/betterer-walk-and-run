@@ -116,9 +116,10 @@ int check(Runtime& runtime, const char* in, const char* outPath) {
 int main(int argc, char** argv) {
     if (argc < 3) return std::printf("usage: sim MODEL.onnx LIBONNXRUNTIME [options]\n"), 2;
     float latency = 0.02f, styleAmount = 1.0f, fps = 60, runSpeed = 3.7f;
-    bool crouch = false, hunched = false, always = false;
+    bool crouch = false, hunched = false, always = false, crouchClips = false;
     Tuning walker0;
-    std::string ground = "flat", script = "tour", dump;
+    std::string ground = "flat", script = "tour", dump, targetFile;
+    float walkSpeed = 0;
     const char *checkIn = nullptr, *checkOut = nullptr;
     int threads = 4;
     for (int i = 3; i < argc; ++i) {
@@ -129,10 +130,20 @@ int main(int argc, char** argv) {
         else if (a == "--fps") fps = std::stof(next());
         else if (a == "--run-speed") runSpeed = std::stof(next());
         else if (a == "--crouch") crouch = true;
+        else if (a == "--crouch-clips") crouchClips = true;
         else if (a == "--hunched") hunched = true;
         else if (a == "--always") always = true;
         else if (a == "--accel") { walker0.accelHalflife = std::stof(next()); walker0.decelHalflife = walker0.accelHalflife * 0.67f; }
         else if (a == "--ground") ground = next();
+        else if (a == "--targets") targetFile = next();
+        else if (a == "--horizon") { walker0.walkHorizon = std::stof(next()); walker0.runHorizon = std::stof(next()); }
+        else if (a == "--keys") { walker0.targets.walkAt = std::stof(next()); walker0.targets.jogAt = std::stof(next()); walker0.targets.runAt = std::stof(next()); }
+        else if (a == "--no-end") walker0.endOnTarget = false;
+        else if (a == "--pace") { walker0.walkPace = std::stof(next()); walker0.runPace = std::stof(next()); }
+        else if (a == "--tokens") { walker0.minTokens = std::stoi(next()); walker0.maxTokens = std::stoi(next()); }
+        else if (a == "--early") walker0.earlyFrames = std::stoi(next());
+        else if (a == "--straighten") walker0.straighten = true;
+        else if (a == "--walk-speed") walkSpeed = std::stof(next());
         else if (a == "--script") script = next();
         else if (a == "--dump") dump = next();
         else if (a == "--threads") threads = std::stoi(next());
@@ -146,6 +157,12 @@ int main(int argc, char** argv) {
     const std::vector<Segment>& segments = script == "forward" ? kForward : script == "steer" ? kSteer : script == "run" ? kRun : script == "reach" ? kReach : script == "forwardrun" ? kForwardRun : script == "sneak" ? kSneak : kTour;
     Walker walker;
     walker.tuning = walker0;
+    TargetBank bank;
+    if (!targetFile.empty()) {
+        std::string why;
+        if (!bank.load(targetFile, &why)) return std::printf("%s: %s\n", targetFile.c_str(), why.c_str()), 1;
+        walker.bank = &bank;
+    }
     Stylist stylist;
     FootGround feet;
     Posture posture;
@@ -192,8 +209,9 @@ int main(int argc, char** argv) {
             const bool running = std::strncmp(segment.name, "run", 3) == 0;
             const bool sneaking = std::strncmp(segment.name, "sneak", 5) == 0;
             input.always = always;
+            input.crouched = crouchClips && sneaking;
             const float pace = slopePace(posture.slope(), carriage.slope);
-            walker.tuning.forwardSpeed = (running ? runSpeed : walking.forwardSpeed) * pace;
+            walker.tuning.forwardSpeed = (running ? runSpeed : walkSpeed > 0 ? walkSpeed : walking.forwardSpeed) * pace;
             walker.tuning.backSpeed = (running ? runSpeed * 0.6f : walking.backSpeed) * pace;
             walker.tuning.strafeSpeed = (running ? runSpeed * 0.75f : walking.strafeSpeed) * pace;
             walker.setInput(input);
@@ -251,7 +269,7 @@ int main(int argc, char** argv) {
                 shown = stylist.apply(shown, walker.velocity(now), dt, style);
                 PostureInput carry;
                 carry.velocity = walker.velocity(now);
-                carry.crouch = crouch || sneaking;
+                carry.crouch = (crouch || sneaking) && !crouchClips;
                 if (carry.velocity.length() > 0.05f) {
                     const Vec2 way = carry.velocity.normalized();
                     carry.slope = (terrain(ground == "stairs" ? "flat" : ground, capsule + way * 0.5f) - terrain(ground == "stairs" ? "flat" : ground, capsule - way * 0.5f)) * std::min(carry.velocity.length() / 0.5f, 1.0f);

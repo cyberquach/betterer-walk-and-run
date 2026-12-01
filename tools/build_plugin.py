@@ -112,6 +112,12 @@ def package():
     shutil.copy2(ROOT / 'dist-files' / (NAME + '.ini'), plugins)
     for name in MODEL_FILES:
         shutil.copy2(ROOT / 'models' / name, assets)
+    # The target poses are baked from NVIDIA's sample clips (tools/make_targets.py),
+    # which are licensed for evaluation only: they go into a build for your own
+    # use and are left out of one made with IW_PUBLIC=1.
+    targets = ROOT / 'models' / 'targets.bin'
+    if targets.exists() and not os.environ.get('IW_PUBLIC'):
+        shutil.copy2(targets, assets)
     shutil.copytree(ROOT / 'models/licenses', assets / 'licenses')
     native = ORT / 'runtimes/win-x64/native'
     for dll in (native / 'onnxruntime.dll', native / 'onnxruntime_providers_shared.dll', DML):

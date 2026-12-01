@@ -20,8 +20,10 @@ Pose Walker::Clip::sample(double time) const {
 
 void Walker::reset() {
     const Tuning keep = tuning;
+    const TargetBank* had = bank;
     *this = {};
     tuning = keep;
+    bank = had;
 }
 
 void Walker::observeNative(double now, const Pose& pose) {
@@ -187,7 +189,22 @@ void Walker::fill(double now, double start, const Pose* context, bool first, Req
     request->rise = !reaching_ && !first && clip_.reach;
     const bool posed = request->reach || request->rise;
     if (posed) targets.fill(translated(request->reach ? reach_ : rise_, shift_ - reachShift_));
-    request->target = targets.back();
+    // With a bank the model is given what the demo gives it: four whole
+    // poses out of a walk, jog or run it was trained on, moving at the speed
+    // wanted. It then arrives in that gait, arms and all, instead of
+    // inventing a body for a pair of hips.
+    bool whole = !posed && bank && bank->loaded();
+    if (whole) {
+        const Vec2 ahead = headingDir(facing);
+        const Vec2 local{-wanted.dot(Vec2{-ahead.z, ahead.x}), wanted.dot(ahead)};
+        const float run = std::clamp((wanted.length() - tuning.targets.walkAt) / std::max(tuning.targets.jogAt - tuning.targets.walkAt, 1e-3f), 0.0f, 1.0f);
+        const float share = lerp(tuning.walkPace, tuning.runPace, run), horizon = lerp(tuning.walkHorizon, tuning.runHorizon, run);
+        TargetBank::Four poses;
+        whole = bank->poses(local * share, input_.crouched, tuning.targets, &poses);
+        if (whole) targets = placedTargets(poses, facing, from + wanted * (share * horizon));
+    }
+    request->whole = whole;
+    request->target = targets.front();
     request->id = nextId_++;
     for (int i = 0; i < kContext; ++i) request->context[i] = context[i];
     request->start = start;
@@ -199,7 +216,9 @@ void Walker::fill(double now, double start, const Pose* context, bool first, Req
     // Coming to a stop the model is told the pose to stop in as well. Left to
     // choose, it sometimes ends a walk in a bow and stays there.
     const bool still = !posed && inputVelocity().length() < 1e-3f;
-    if (posed)  // a reach takes under a second
+    if (whole)
+        encode(context, targets.data(), kTargets, true, tuning.minTokens, tuning.maxTokens, &request->tensors, &request->alignment);
+    else if (posed)  // a reach takes under a second
         encode(context, targets.data(), kTargets, true, 7, 9, &request->tensors, &request->alignment);
     else
         encode(context, targets.data(), kTargets, still, tuning.minTokens, tuning.maxTokens, &request->tensors, &request->alignment);
@@ -225,7 +244,7 @@ bool Walker::makeRequest(double now, Request* request) {
             return false;
         }
         for (int i = 0; i < kContext - 1; ++i) request->lead[i] = context[i];
-        for (Pose& pose : context) pose = upright(pose);
+        if (straightening()) for (Pose& pose : context) pose = upright(pose);
         fill(now, from, context.data(), true, request);
         state_ = State::Pending;
         pendingSince_ = now;
@@ -251,7 +270,7 @@ bool Walker::makeRequest(double now, Request* request) {
     if (!due) return false;
     for (int i = 0; i < kContext; ++i) context[i] = clip_.sample(start - (kContext - 1 - i) * kDt);
     for (int i = 0; i < kContext - 1; ++i) request->lead[i] = context[i];
-    if (!reaching_ && !clip_.reach && !clip_.rise)
+    if (straightening() && !reaching_ && !clip_.reach && !clip_.rise)
         for (Pose& pose : context) pose = upright(pose);
     fill(now, start, context.data(), false, request);
     return true;
@@ -265,7 +284,7 @@ void Walker::deliver(const Request& request, const float* motions, int tokens, d
     std::vector<Contacts> contacts;
     bool ok = decode(motions, tokens, request.alignment, &poses, &contacts) && poses.size() >= 8;
     if (ok) {
-        correctEndpoints(&poses, request.context[kContext - 1], request.reach || request.rise ? &request.target : nullptr);
+        correctEndpoints(&poses, request.context[kContext - 1], request.reach || request.rise || (request.whole && tuning.endOnTarget) ? &request.target : nullptr);
         // A clip that leaves the ground or bolts is not walking. One that
         // arrives in a pose may go as low as the pose is.
         const float low = request.reach || request.rise ? 0.25f : 0.5f;
