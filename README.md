@@ -1,17 +1,24 @@
 # Immersive Walk
 
-An SKSE plugin for Skyrim SE/AE. While walk mode is on in third person, the
-player's walking, turning and standing are generated at runtime by NVIDIA's
+An SKSE plugin for Skyrim SE/AE. In third person and outside combat, the
+player's standing, walking, running, sprinting, sneaking, jumping and falling
+are generated at runtime by NVIDIA's
 [MotionBricks](https://github.com/NVlabs/motionbricks) SOMA model instead of
 played from the game's animations, and the character controller follows the
-generated walk. A styling pass gives the walk a feminine flavour.
+generated motion. A styling pass gives the walk a feminine flavour.
 
 ## How it works
 
 - `src/core/controller.cc` is the controller, modelled on MotionBricks' Scene
-  Preview demo: input is smoothed by a spring into a wanted velocity, a root
-  target is placed one second ahead, and the model generates the motion from
-  the last four poses shown to that target. A new clip is generated before the
+  Preview demo: input is smoothed by a spring into a wanted velocity, a target is
+  placed one second ahead, and the model generates the motion from the last
+  four poses shown to that target. As the demo takes its target poses from
+  sample clips, this takes them from the game: the pose the game's animation
+  graph produces every frame (with whatever an animation replacer chose) is
+  read before it is overwritten and becomes the whole-body pose the next clip
+  arrives in, so a run ends in the game's run pose, a sneak in its crouch, a
+  fall in its fall. The wanted speed is the one the game asks of the character
+  controller; above what the model runs well, the clip is shown quicker. A new clip is generated before the
   current one ends or when the input changes. Generation runs on a worker
   thread; requests are made for a moment slightly ahead so the answer arrives
   in time.

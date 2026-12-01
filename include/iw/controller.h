@@ -27,12 +27,22 @@ struct Tuning {
     int minTokens = 8, maxTokens = 14;
     float standSeconds = 4.0f;   // hand back to the game after standing this long; 0 never
     float maxLead = 0.45f;       // longest model delay planned for, seconds
+    // The pose each clip is generated to arrive in is the one the game's own
+    // animation shows for what the character is doing (see Walker::guide).
+    bool guided = true;
+    // The fastest the model is asked to go each way. Anything faster is the
+    // same motion played quicker, up to `maxRate` times.
+    float topForward = 3.6f, topBack = 2.2f, topStrafe = 2.7f;
+    float maxRate = 1.4f;
 };
 
 struct Input {
     Vec2 move;         // x to the character's right, z forward, each -1..1
     float facing = 0;  // model heading the character should face
     bool active = false;
+    float speed = 0;      // metres per second the game moves the character at; 0: the speeds in Tuning
+    bool always = false;  // generated standing too: taken over without input, never handed back for standing
+    int kind = 0;         // what the game's animation is of (walk, run, sneak, fall...): a change asks for a new clip
 };
 
 struct Request {
@@ -50,6 +60,10 @@ struct Request {
     bool reach = false;  // generated to arrive in `target`, a whole pose
     bool rise = false;   // coming back up from a reach, to `target`
     Pose target;
+    bool guided = false; // `target` is the game's own animation pose, placed ahead
+    int kind = 0;
+    float rate = 1;      // the clip is shown this much quicker than generated
+    std::array<Pose, kContext - 1> lead;  // what was shown on the frames before `start`
 };
 
 class Walker {
@@ -60,6 +74,11 @@ public:
     void reset();
     // The pose the game shows while the body is its own; the first clip continues it.
     void observeNative(double now, const Pose& pose);
+    // The pose the game's animation would show now, every frame whoever owns
+    // the body, in the actor's frame: hips over the origin, facing along +z.
+    // It is what the next clip is generated to arrive in.
+    void guide(double now, const Pose& pose);
+    bool guided(double now) const { return tuning.guided && !guide_.empty() && now - guide_.back().first < 0.12; }
     void setInput(const Input& input) { input_ = input; }
     // Once per frame, after setInput.
     void update(double now);
@@ -104,6 +123,7 @@ public:
         float asked = 0;       // speed wanted, m/s
         float generated = 0;   // speed of the clip now playing, m/s
         float pace[6] = {1, 1, 1, 1, 1, 1};  // forward, backward, sideways, then the same running: how far ahead targets are set to get the speed asked
+        float rate = 1;        // how much quicker than generated the last clip asked for is shown
         float turnRate = 0;    // radians per second the facing is turning at
     };
     const Stats& stats() const { return stats_; }
@@ -122,18 +142,21 @@ private:
         Vec2 velocity;
         float facing = 0;
         bool reach = false, rise = false;
+        int kind = 0;
         bool valid() const { return frames.size() >= 2; }
         double end() const { return start + (static_cast<double>(frames.size()) - 1) * kDt; }
         Pose sample(double time) const;
     };
     Vec2 inputVelocity() const;
-    bool history(double now, Pose* context) const;
+    bool history(double now, double spacing, Pose* context) const;
+    Pose guideAt(double time) const;
+    float rateFor(Vec2 wanted) const;
     void fill(double now, double start, const Pose* context, bool first, Request* request);
 
     State state_ = State::Native;
     Input input_;
     Clip clip_, queued_;
-    std::deque<std::pair<double, Pose>> native_;
+    std::deque<std::pair<double, Pose>> native_, guide_;
     float velocityX_ = 0, velocityZ_ = 0, accelX_ = 0, accelZ_ = 0;
     float pace_[6] = {0.97f, 1.25f, 1.25f, 1.0f, 1.1f, 1.1f}, lastFacing_ = 0, turnRate_ = 0;
     double last_ = -1, requested_ = -1e9, stoodSince_ = -1, pendingSince_ = 0;

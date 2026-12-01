@@ -21,8 +21,9 @@ FootPoints footPoints(const Pose& pose) {
     return points;
 }
 
-Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, float strength) {
+Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, float strength, float base) {
     strength = std::clamp(strength, 0.0f, 1.5f);
+    base_ = base;
     if (strength <= 0) {
         started_ = false;
         return input;
@@ -51,7 +52,7 @@ Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, 
     const float hips = low + 0.3f * (high - low);
     if (!started_) {
         for (int side = 0; side < 2; ++side) {
-            foot_[side] = wanted[side];
+            foot_[side] = wanted[side] + base;
             pitch_[side] = tilt[side];
             footRate_[side] = pitchRate_[side] = 0;
         }
@@ -61,7 +62,11 @@ Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, 
     }
     springTo(&hips_, &hipsRate_, hips, 0.12f, dt);
     for (int side = 0; side < 2; ++side) {
-        springTo(&foot_[side], &footRate_[side], wanted[side], 0.05f, dt);
+        // Smoothed as a height in the world, not against the capsule: the
+        // ground under a planted foot stays where it is while the capsule
+        // climbs away from it, and a foot smoothed against the capsule trails
+        // that by centimetres, floating up a hill and sinking down one.
+        springTo(&foot_[side], &footRate_[side], wanted[side] + base, 0.05f, dt);
         springTo(&pitch_[side], &pitchRate_[side], tilt[side], 0.06f, dt);
     }
     // Never higher than both legs can reach down from: a foot that cannot
@@ -75,7 +80,7 @@ Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, 
         across.y = 0;
         const float reach = std::sqrt(std::max(length * length - across.dot(across), 0.0f));
         // The model's own pose is taken as reachable even where it is stretched.
-        lift = std::min(lift, std::max(reach - drop, 0.0f) + foot_[side]);
+        lift = std::min(lift, std::max(reach - drop, 0.0f) + (foot_[side] - base));
     }
     hipsApplied_ = lift;
     Pose pose = input;
@@ -85,7 +90,7 @@ Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, 
         const Quat lie = Quat::axisAngle(left, -pitch_[side]);
         pose.rot[foot] = (lie * pose.rot[foot]).normalized();
         pose.rot[foot + 1] = (lie * pose.rot[foot + 1]).normalized();
-        solveLeg(&pose, side, before[foot] + Vec3{0, foot_[side], 0});
+        solveLeg(&pose, side, before[foot] + Vec3{0, (foot_[side] - base), 0});
     }
     return pose;
 }

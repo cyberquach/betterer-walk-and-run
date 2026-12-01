@@ -30,6 +30,35 @@ void Walker::observeNative(double now, const Pose& pose) {
     while (native_.size() > 2 && now - native_[1].first > kHistory) native_.pop_front();
 }
 
+void Walker::guide(double now, const Pose& pose) {
+    if (!guide_.empty() && (now <= guide_.back().first || now - guide_.back().first > 0.12)) guide_.clear();
+    guide_.push_back({now, pose});
+    while (guide_.size() > 2 && now - guide_[1].first > 0.3) guide_.pop_front();
+}
+
+Pose Walker::guideAt(double time) const {
+    if (time <= guide_.front().first) return guide_.front().second;
+    for (size_t b = 1; b < guide_.size(); ++b)
+        if (guide_[b].first >= time) {
+            const auto& [ta, pa] = guide_[b - 1];
+            const auto& [tb, pb] = guide_[b];
+            return blend(pa, pb, static_cast<float>(std::clamp((time - ta) / (tb - ta), 0.0, 1.0)));
+        }
+    return guide_.back().second;
+}
+
+// How much quicker than generated a clip for `wanted` has to be shown: the
+// model runs well up to a speed, differently each way, and not beyond it.
+float Walker::rateFor(Vec2 wanted) const {
+    const float speed = wanted.length();
+    if (speed < 0.5f) return 1;
+    const Vec2 forward = headingDir(input_.facing);
+    const float along = wanted.dot(forward) / speed, across = wanted.cross(forward) / speed;
+    const float a = along / (along > 0 ? tuning.topForward : tuning.topBack), b = across / tuning.topStrafe;
+    const float top = 1.0f / std::sqrt(a * a + b * b);
+    return std::clamp(speed / top, 1.0f, std::max(tuning.maxRate, 1.0f));
+}
+
 Vec2 Walker::wantedVelocity() const {
     // The clip being asked for plays over the next second, so it is generated
     // for the velocity the spring will have reached a little way into it.
@@ -46,6 +75,15 @@ Vec2 Walker::inputVelocity() const {
     if (move.length() > 1) move = move.normalized();
     const Vec2 forward = headingDir(input_.facing);
     const Vec2 right{-forward.z, forward.x};
+    if (input_.speed > 0.3f) {
+        // As fast as the game moves the character, the way the input points;
+        // no faster than the model's motion can be shown.
+        const Vec2 way = (forward * move.z + right * move.x).normalized();
+        const float along = way.dot(forward), across = way.cross(forward);
+        const float a = along / (along > 0 ? tuning.topForward : tuning.topBack), b = across / tuning.topStrafe;
+        const float limit = std::max(tuning.maxRate, 1.0f) / std::sqrt(a * a + b * b);
+        return way * std::min(input_.speed, limit);
+    }
     const float along = move.z * (move.z > 0 ? tuning.forwardSpeed : tuning.backSpeed);
     return forward * along + right * (move.x * tuning.strafeSpeed);
 }
@@ -86,17 +124,17 @@ void Walker::update(double now) {
             release("the model did not answer in time");
         } else if (goal.length() < 1e-3f && stats_.generated < 0.15f && !reaching()) {
             if (stoodSince_ < 0) stoodSince_ = now;
-            if (tuning.standSeconds > 0 && now - stoodSince_ > tuning.standSeconds) release("standing still");
+            if (!input_.always && tuning.standSeconds > 0 && now - stoodSince_ > tuning.standSeconds) release("standing still");
         } else {
             stoodSince_ = -1;
         }
     }
 }
 
-bool Walker::history(double now, Pose* context) const {
+bool Walker::history(double now, double spacing, Pose* context) const {
     if (native_.size() < 2) return false;
     for (int i = 0; i < kContext; ++i) {
-        const double time = now - (kContext - 1 - i) * kDt;
+        const double time = now - (kContext - 1 - i) * spacing;
         if (time < native_.front().first - 1e-4 || time > native_.back().first + 1e-4) return false;
         size_t b = 1;
         while (b + 1 < native_.size() && native_[b].first < time) ++b;
@@ -154,6 +192,7 @@ static Pose upright(const Pose& given) {
 
 void Walker::fill(double now, double start, const Pose* context, bool first, Request* request) {
     const Vec2 wanted = wantedVelocity();
+    const float rate = rateFor(wanted);
     const Vec2 from = context[kContext - 1].rootXZ();
     // Where the hips should be `horizon` seconds on, moving as wanted and
     // facing where the character should face by then.
@@ -168,18 +207,27 @@ void Walker::fill(double now, double start, const Pose* context, bool first, Req
     // Running is another way of moving again, with a pace of its own.
     const int gait = (std::fabs(along) >= std::fabs(across) ? (along >= 0 ? 0 : 1) : 2) + (wanted.length() > kRunning ? 3 : 0);
     const bool steady = wanted.length() > 0.3f && (wanted - inputVelocity()).length() < 0.15f;
+    // The pose to arrive in: what the game's animation shows for what the
+    // character is doing, its last four frames, so every bone has somewhere
+    // to be going and a way of moving when it gets there. Without one, a
+    // plain stand, of which only the hips' place and heading are used.
+    const bool guided = this->guided(now);
     std::array<Pose, kTargets> targets;
-    for (int i = 0; i < kTargets; ++i)
-        targets[i] = placed(standPose(), facing, from + wanted * (pace_[gait] * (tuning.horizon + i * kDt)));
+    for (int i = 0; i < kTargets; ++i) {
+        const Vec2 at = from + wanted * (pace_[gait] / rate * (tuning.horizon + i * kDt));
+        targets[i] = guided ? placed(guideAt(guide_.back().first - (kTargets - 1 - i) * kDt / rate), facing, at)
+                            : placed(standPose(), facing, at);
+    }
     // Down into the pose asked for, to be still in it; afterwards up into
     // standing the same way, before any walking.
     request->reach = reaching_;
     request->rise = !reaching_ && !first && clip_.reach;
     const bool posed = request->reach || request->rise;
-    if (posed) {
-        request->target = translated(request->reach ? reach_ : rise_, shift_ - reachShift_);
-        targets.fill(request->target);
-    }
+    if (posed) targets.fill(translated(request->reach ? reach_ : rise_, shift_ - reachShift_));
+    request->target = targets.back();
+    request->guided = guided && !posed;
+    request->kind = input_.kind;
+    request->rate = posed ? 1 : rate;
     request->gait = steady && !posed ? gait : -1;
     request->id = nextId_++;
     for (int i = 0; i < kContext; ++i) request->context[i] = context[i];
@@ -196,30 +244,38 @@ void Walker::fill(double now, double start, const Pose* context, bool first, Req
     if (posed)
         encode(context, targets.data(), kTargets, true, 7, 9, &request->tensors, &request->alignment);
     else
-        encode(context, targets.data(), kTargets, still, tuning.minTokens, tuning.maxTokens, &request->tensors,
+        encode(context, targets.data(), kTargets, guided || still, tuning.minTokens, tuning.maxTokens, &request->tensors,
                &request->alignment);
     pending_ = request->id;
     requested_ = now;
     stats_.lead = static_cast<float>(start - now);
+    stats_.rate = request->rate;
 }
 
 bool Walker::makeRequest(double now, Request* request) {
     waiting_ = "";
     if (pending_ || !input_.active) return false;
     std::array<Pose, kContext> context;
+    // Shown quicker than generated, the model is given what was shown as
+    // slowly as it will be generating.
+    const float rate = reaching_ || clip_.reach ? 1 : rateFor(wantedVelocity());
+    const bool guided = this->guided(now);
     if (state_ == State::Native) {
-        if (inputVelocity().length() < 1e-3f) {
+        if (!input_.always && !reaching_ && inputVelocity().length() < 1e-3f) {
             waiting_ = "no movement input";
             return false;
         }
         // The game shows its pose after this is called each frame, so the
         // newest pose recorded is the previous frame's: continue from there.
         const double from = native_.empty() ? now : native_.back().first;
-        if (now - from > 0.12 || !history(from, context.data())) {
+        std::array<Pose, kContext> shown;
+        if (now - from > 0.12 || !history(from, kDt / rate, context.data()) || !history(from, kDt, shown.data())) {
             waiting_ = "not enough of the game's own poses recorded yet";
             return false;
         }
-        for (Pose& pose : context) pose = upright(pose);
+        for (int i = 0; i < kContext - 1; ++i) request->lead[i] = shown[i];
+        if (!guided)
+            for (Pose& pose : context) pose = upright(pose);
         fill(now, from, context.data(), true, request);
         state_ = State::Pending;
         pendingSince_ = now;
@@ -232,16 +288,18 @@ bool Walker::makeRequest(double now, Request* request) {
     bool due = start >= clip_.end() - tuning.earlyFrames * kDt;
     if (reaching_ && clip_.reach) return false;  // arrived or arriving: hold
     if (reaching_ != clip_.reach) due = true;    // start reaching, or come back up
+    if (input_.kind != clip_.kind) due = true;   // the game's animation is of something else now
     if (!due) {
-        const float top = std::max(tuning.forwardSpeed, 0.5f);
         const float a = wanted.length(), b = clip_.velocity.length();
+        const float top = std::max({tuning.forwardSpeed, b, 0.5f});
         due = std::fabs(a - b) > kSpeedChange * top ||
               (a > 0.15f && b > 0.15f && wanted.dot(clip_.velocity) < kDirectionChange * a * b) ||
               std::fabs(wrapAngle(input_.facing - clip_.facing)) > kFacingChange;
     }
     if (!due) return false;
-    for (int i = 0; i < kContext; ++i) context[i] = clip_.sample(start - (kContext - 1 - i) * kDt);
-    if (!reaching_ && !clip_.reach && !clip_.rise)
+    for (int i = 0; i < kContext; ++i) context[i] = clip_.sample(start - (kContext - 1 - i) * kDt / rate);
+    for (int i = 0; i < kContext - 1; ++i) request->lead[i] = clip_.sample(start - (kContext - 1 - i) * kDt);
+    if (!guided && !reaching_ && !clip_.reach && !clip_.rise)
         for (Pose& pose : context) pose = upright(pose);
     fill(now, start, context.data(), false, request);
     return true;
@@ -256,10 +314,25 @@ void Walker::deliver(const Request& request, const float* motions, int tokens, d
     bool ok = decode(motions, tokens, request.alignment, &poses, &contacts) && poses.size() >= 8;
     if (ok) {
         correctEndpoints(&poses, request.context[kContext - 1], request.reach || request.rise ? &request.target : nullptr);
-        // A clip that leaves the ground or bolts is not walking.
+        if (request.rate > 1.001f) {
+            // Shown quicker: every `rate`-th moment of what was generated.
+            std::vector<Pose> quick;
+            std::vector<Contacts> touching;
+            for (float at = 0; at <= static_cast<float>(poses.size() - 1); at += request.rate) {
+                const size_t a = static_cast<size_t>(at), b = std::min(a + 1, poses.size() - 1);
+                quick.push_back(blend(poses[a], poses[b], at - static_cast<float>(a)));
+                touching.push_back(contacts[static_cast<size_t>(at + 0.5f) < contacts.size() ? static_cast<size_t>(at + 0.5f) : a]);
+            }
+            poses = std::move(quick);
+            contacts = std::move(touching);
+        }
+        // A clip that leaves the ground or bolts is not walking. One that
+        // arrives in a pose may go as low as the pose is.
+        const float low = request.reach || request.rise ? 0.25f : request.guided ? std::min(0.5f, request.target.root.y - 0.25f) : 0.5f;
         float travelled = 0;
+        ok = poses.size() >= 6;
         for (size_t i = 0; i < poses.size() && ok; ++i) {
-            ok = poses[i].root.y > (request.reach || request.rise ? 0.25f : 0.5f) && poses[i].root.y < 1.3f;
+            ok = poses[i].root.y > low && poses[i].root.y < 1.3f;
             if (i) travelled += (poses[i].rootXZ() - poses[i - 1].rootXZ()).length();
         }
         ok = ok && travelled / (static_cast<float>(poses.size() - 1) * kDt) < 9.0f;
@@ -274,7 +347,7 @@ void Walker::deliver(const Request& request, const float* motions, int tokens, d
     const Vec2 moved = shift_ - request.shift;
     clip.start = request.start - (kContext - 1) * kDt;
     for (int i = 0; i < kContext - 1; ++i) {
-        clip.frames.push_back(translated(request.context[i], moved));
+        clip.frames.push_back(translated(request.lead[i], moved));
         clip.contacts.push_back(contacts.front());
     }
     for (size_t i = 0; i < poses.size(); ++i) {
@@ -292,6 +365,7 @@ void Walker::deliver(const Request& request, const float* motions, int tokens, d
     clip.facing = request.facing;
     clip.reach = request.reach;
     clip.rise = request.rise;
+    clip.kind = request.kind;
     ++stats_.generations;
     stats_.tokens = tokens;
     stats_.frames = static_cast<int>(poses.size());

@@ -43,6 +43,11 @@ const std::vector<Segment> kRun = {{"stand", 0.6f, {0, 0}, 0}, {"run forward", 8
 // Walk up to something on the ground, pick it up, walk on.
 const std::vector<Segment> kReach = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"stop", 1.5f, {0, 0}, 0},
                                      {"reach", 1.4f, {0, 0}, 0}, {"stop", 2.0f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}};
+// Sneaking, falling and landing, as the game's animation would show them.
+const std::vector<Segment> kSneak = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"sneak forward", 6.0f, {0, 1}, 0},
+                                     {"sneak stop", 3.0f, {0, 0}, 0}, {"sneak turn 90", 4.0f, {0, 1}, 90}, {"forward", 4.0f, {0, 1}, 90}};
+const std::vector<Segment> kFall = {{"stand", 0.6f, {0, 0}, 0}, {"run forward", 4.0f, {0, 1}, 0}, {"fall", 1.2f, {0, 1}, 0},
+                                    {"run forward", 3.0f, {0, 1}, 0}, {"stop", 2.0f, {0, 0}, 0}, {"fall", 1.5f, {0, 0}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 const std::vector<Segment> kForward = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 12.0f, {0, 1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 // Mouse steering: the facing sweeps while walking.
 const std::vector<Segment> kSteer = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"sweep", 8.0f, {0, 1}, 360}, {"forward", 3.0f, {0, 1}, 360}};
@@ -51,6 +56,69 @@ float terrain(const std::string& kind, Vec2 at) {
     if (kind == "ramp") return at.z > 2 ? 0.25f * (at.z - 2) : 0;  // 25% grade from two metres on
     if (kind == "stairs") return at.z > 2 ? 0.17f * std::floor((at.z - 2) / 0.30f + 1) : 0;  // 17 cm risers, 30 cm treads
     return 0;
+}
+
+// Stand-ins for the game's animations, in the actor's frame at 30 Hz. The real
+// ones are hand made; these are the model's own walk and run, recorded, and
+// poses made from them, which is enough to test that a clip arrives in the
+// pose it is given.
+std::vector<Pose> record(Runtime& runtime, float speed) {
+    Walker walker;
+    walker.tuning.guided = false;
+    walker.tuning.forwardSpeed = speed;
+    std::vector<Pose> cycle;
+    Vec2 capsule;
+    const float dt = 1.0f / 60;
+    double now = 0;
+    for (int f = 0; f < 60 * 7; ++f, now += dt) {
+        Input input;
+        input.move = {0, 1};
+        input.active = true;
+        walker.setInput(input);
+        walker.update(now);
+        Request request;
+        if (walker.makeRequest(now, &request)) {
+            std::vector<float> motions;
+            int tokens = 0;
+            if (runtime.generate(request.tensors, &motions, &tokens)) walker.deliver(request, motions.data(), tokens, now);
+            else walker.failed(request, now);
+        }
+        if (!walker.owning()) {
+            walker.observeNative(now, placed(standPose(), 0, capsule));
+            continue;
+        }
+        Pose pose = walker.sample(now);
+        capsule = capsule + (walker.velocity(now) + (pose.rootXZ() - capsule) * 4.0f) * dt;
+        if (now > 3.5 && f % 2 == 0) {
+            pose.root.x = pose.root.z = 0;
+            cycle.push_back(pose);
+        }
+    }
+    return cycle;
+}
+
+Pose crouched(const Pose& pose) {
+    Posture posture;
+    PostureTuning tuning;
+    tuning.crouchDepth = 0.22f;
+    tuning.crouchLean = 26;
+    PostureInput in;
+    in.crouch = true;
+    Pose out = pose;
+    for (int i = 0; i < 120; ++i) out = posture.apply(pose, in, 1.0f / 30, tuning);
+    return out;
+}
+
+// Falling: arms out and up, legs drawn up a little.
+Pose falling() {
+    Pose pose = standPose();
+    const Positions p = positionsOf(pose);
+    for (int side = 0; side < 2; ++side) {
+        const float out = side ? -1.0f : 1.0f;
+        solveArm(&pose, side, p[side ? kRightShoulder : kLeftShoulder] + Vec3{out * 0.42f, 0.12f, 0.18f});
+        solveLeg(&pose, side, p[side ? kRightFoot : kLeftFoot] + Vec3{0, 0.16f, side ? 0.12f : -0.1f});
+    }
+    return pose;
 }
 
 struct Pending {
@@ -111,7 +179,9 @@ int check(Runtime& runtime, const char* in, const char* outPath) {
 int main(int argc, char** argv) {
     if (argc < 3) return std::printf("usage: sim MODEL.onnx LIBONNXRUNTIME [options]\n"), 2;
     float latency = 0.02f, styleAmount = 1.0f, fps = 60, runSpeed = 3.7f;
-    bool crouch = false, hunched = false;
+    bool crouch = false, hunched = false, guide = true, always = false;
+    float gameSpeed = 0;
+    Tuning walker0;
     std::string ground = "flat", script = "tour", dump;
     const char *checkIn = nullptr, *checkOut = nullptr;
     int threads = 4;
@@ -124,6 +194,10 @@ int main(int argc, char** argv) {
         else if (a == "--run-speed") runSpeed = std::stof(next());
         else if (a == "--crouch") crouch = true;
         else if (a == "--hunched") hunched = true;
+        else if (a == "--no-guide") guide = false;
+        else if (a == "--always") always = true;
+        else if (a == "--game-speed") gameSpeed = std::stof(next());
+        else if (a == "--max-rate") walker0.maxRate = std::stof(next());
         else if (a == "--ground") ground = next();
         else if (a == "--script") script = next();
         else if (a == "--dump") dump = next();
@@ -135,8 +209,21 @@ int main(int argc, char** argv) {
     if (!runtime.load(argv[1], argv[2], false, 0, false, threads)) return std::printf("%s\n", runtime.status().c_str()), 1;
     if (checkIn) return check(runtime, checkIn, checkOut);
 
-    const std::vector<Segment>& segments = script == "forward" ? kForward : script == "steer" ? kSteer : script == "run" ? kRun : script == "reach" ? kReach : kTour;
+    const std::vector<Segment>& segments = script == "forward" ? kForward : script == "steer" ? kSteer : script == "run" ? kRun : script == "reach" ? kReach : script == "sneak" ? kSneak : script == "fall" ? kFall : kTour;
     Walker walker;
+    walker.tuning = walker0;
+    walker.tuning.guided = guide;
+    // Kinds of animation the "game" plays: idle, walk, run, sneak idle, sneak walk, fall.
+    std::vector<Pose> cycles[6];
+    if (guide) {
+        cycles[0] = {standPose()};
+        cycles[1] = record(runtime, 1.3f);
+        cycles[2] = record(runtime, 3.4f);
+        cycles[3] = {crouched(standPose())};
+        for (const Pose& pose : cycles[1]) cycles[4].push_back(crouched(pose));
+        cycles[5] = {falling()};
+        std::printf("stand-in animations: walk %zu frames, run %zu frames\n", cycles[1].size(), cycles[2].size());
+    }
     Stylist stylist;
     FootGround feet;
     Posture posture;
@@ -177,7 +264,21 @@ int main(int argc, char** argv) {
             input.active = true;
             // Speeds as the plugin sets them: running, sneaking, and slower on a slope.
             const bool running = std::strncmp(segment.name, "run", 3) == 0;
-            const float pace = slopePace(posture.slope(), carriage.slope) * (crouch ? 0.6f : 1.0f);
+            const bool sneaking = std::strncmp(segment.name, "sneak", 5) == 0, inAir = std::strcmp(segment.name, "fall") == 0;
+            const bool moving = segment.move.length() > 0.1f;
+            const int kind = inAir ? 5 : sneaking ? (moving ? 4 : 3) : !moving ? 0 : running ? 2 : 1;
+            input.kind = kind;
+            input.always = always;
+            if (gameSpeed > 0 && running) input.speed = gameSpeed;
+            Pose guidePose = standPose();
+            if (guide) {
+                const auto& cycle = cycles[kind];
+                const double at = now * kFps;
+                const size_t a = static_cast<size_t>(at) % cycle.size(), b = (a + 1) % cycle.size();
+                guidePose = blend(cycle[a], cycle[b], static_cast<float>(at - std::floor(at)));
+                walker.guide(now, guidePose);
+            }
+            const float pace = slopePace(posture.slope(), carriage.slope) * (crouch || sneaking ? 0.6f : 1.0f);
             walker.tuning.forwardSpeed = (running ? runSpeed : walking.forwardSpeed) * pace;
             walker.tuning.backSpeed = (running ? runSpeed * 0.6f : walking.backSpeed) * pace;
             walker.tuning.strafeSpeed = (running ? runSpeed * 0.75f : walking.strafeSpeed) * pace;
@@ -217,7 +318,7 @@ int main(int argc, char** argv) {
                 // The "game" shows its idle: the stand, where the capsule is. As in the game,
                 // this comes after the controller has been asked for a request.
                 // Or a landing from a jump: knees bent, bent over.
-                Pose idle = placed(standPose(), facing, capsule);
+                Pose idle = placed(guidePose, facing, capsule);
                 if (hunched) idle = reachPose(idle, Vec3{capsule.x, 0.45f, capsule.z} + Vec3{std::sin(facing), 0, std::cos(facing)} * 0.4f, nullptr);
                 walker.observeNative(now, idle);
                 stylist.reset();
@@ -248,14 +349,14 @@ int main(int argc, char** argv) {
                     solveArm(&onIt, reachHand, object + Vec3{0, 0.04f, 0});
                     shown = blend(shown, onIt, weight);
                 }
-                capsuleHeight += (terrain(ground, capsule) - capsuleHeight) * (1 - decay(dt, 0.08f));
+                capsuleHeight += (terrain(ground, capsule) - capsuleHeight) * (1 - decay(dt, ground == "stairs" ? 0.08f : 0.01f));
                 const FootPoints points = footPoints(shown);
                 FootHeights heights;
                 for (int side = 0; side < 2; ++side) {
                     heights.ankle[side] = terrain(ground, points.ankle[side]) - capsuleHeight;
                     heights.toe[side] = terrain(ground, points.toe[side]) - capsuleHeight;
                 }
-                shown = feet.apply(shown, heights, dt, 1.0f);
+                shown = feet.apply(shown, heights, dt, 1.0f, capsuleHeight);
                 if (walker.reached(now) && handMiss < 0) {
                     // The moment the thing would be picked up.
                     const Positions at = positionsOf(shown);

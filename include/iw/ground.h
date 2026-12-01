@@ -26,16 +26,19 @@ public:
     // Lifts or lowers each foot by the ground under it, tilts a planted foot
     // along the slope, lowers the hips so the lower leg still reaches, and
     // re-solves the legs. `strength` 0 leaves the pose alone.
-    Pose apply(const Pose& pose, const FootHeights& heights, float dt, float strength);
+    // `base` is the height of that capsule plane in the world, so a foot
+    // stays on its ground while the capsule climbs or drops.
+    Pose apply(const Pose& pose, const FootHeights& heights, float dt, float strength, float base = 0);
 
     float hipOffset() const { return hipsApplied_; }
-    float footOffset(int side) const { return foot_[side]; }
+    float footOffset(int side) const { return foot_[side] - base_; }
     float footPitch(int side) const { return pitch_[side]; }
 
 private:
     bool started_ = false;
     float foot_[2] = {0, 0}, footRate_[2] = {0, 0};
     float pitch_[2] = {0, 0}, pitchRate_[2] = {0, 0};
+    float base_ = 0;
     float hips_ = 0, hipsRate_ = 0, hipsApplied_ = 0;
 };
 
