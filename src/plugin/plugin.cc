@@ -52,6 +52,8 @@ struct Settings {
     Tuning tuning;
     PostureTuning posture;
 } g_settings;
+std::atomic<bool> g_rawKeys[4];  // forward, back, left, right
+std::atomic<float> g_rawStickX{0}, g_rawStickY{0};
 std::atomic<bool> g_steady{false};  // the game has been playing for a while with no loading screen
 std::atomic<bool> g_hotkeyCapture{false};  // the menu is waiting for the key that is to be the hotkey
 std::filesystem::path g_directory, g_ini;
@@ -96,6 +98,7 @@ void LoadSettings() {
     s.walkOnly = ReadInt(L"OnlyWalkMode", ReadInt(L"Trigger", s.walkOnly ? 0 : 2) == 0 ? 1 : 0) != 0;
     s.hotkey = static_cast<std::uint32_t>(ReadInt(L"Hotkey", static_cast<int>(s.hotkey)));
     s.driveCapsule = ReadInt(L"DriveCapsule", 1) != 0;
+    s.tuning.faceTravel = ReadInt(L"FaceTravel", 1) != 0;
     s.keepNativeHead = ReadInt(L"KeepNativeHead", 0) != 0;
     s.footRays = ReadInt(L"FootRaycasts", 1) != 0;
     s.sneak = ReadInt(L"Sneaking", 1) != 0;
@@ -201,6 +204,8 @@ struct State {
     const char* modeWhy = "not checked yet";
     std::uint64_t modeTick = 0;
     bool running = false, sneaking = false, midair = false;
+    bool steered = false;  // the way to go is the keys' against the camera, not the actor's own facing
+    float steerYaw = 0;    // model heading of that way
     bool crouchClips = false;  // sneaking, and generated crouched (its sentence is baked) rather than lowered afterwards
 
     FootPoints footPoints;        // where the feet were last shown, metric space
@@ -543,6 +548,20 @@ void OnPlayerUpdate(RE::PlayerCharacter* player, float delta) {
             if (!walking || state->IsSprinting()) why = "the game is in run mode (set to walk mode only)";
         }
     }
+    // The way to go, from the keys and the camera, when the body is to face it.
+    bool steered = false;
+    float steerYaw = 0;
+    if (!why && g_settings.tuning.faceTravel && !controls->data.autoMove && move.length() > 0.1f) {
+        Vec2 raw{g_rawStickX.load(), g_rawStickY.load()};
+        if (raw.length() < 0.2f)
+            raw = {static_cast<float>(g_rawKeys[3].load()) - static_cast<float>(g_rawKeys[2].load()),
+                   static_cast<float>(g_rawKeys[0].load()) - static_cast<float>(g_rawKeys[1].load())};
+        if (raw.length() > 0.2f) {
+            steered = true;
+            // Game yaw runs clockwise from north; the model's heading is its negative.
+            steerYaw = -(camera->GetRuntimeData2().yaw + std::atan2(raw.x, raw.z));
+        }
+    }
     // Unless it is for the walk mode alone the body is generated whatever the pace:
     // running when the game would run.
     bool running = false, sneaking = false;
@@ -569,6 +588,8 @@ void OnPlayerUpdate(RE::PlayerCharacter* player, float delta) {
         std::lock_guard lock(s.mutex);
         s.move = move;
         s.modeOn = !why;
+        s.steered = steered;
+        s.steerYaw = steerYaw;
         s.modeWhy = why ? why : "";
         s.modeTick = GetTickCount64();
         s.running = running;
@@ -690,6 +711,11 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     Input input;
     input.move = s.move;
     input.facing = s.yaw;
+    // The way the keys point against the camera, at once: where another mod
+    // turns the character there by and by, the walk does not wait on that
+    // turn but is planned into a turn of its own, as smooth as a body makes it.
+    input.aimed = s.steered;
+    input.aim = s.steerYaw;
     input.active = active;
     // Unless it is for the walk mode alone, the body is generated standing too.
     // With the game's idles in use the body is taken on the first step and
@@ -697,7 +723,7 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     input.always = !g_settings.walkOnly && !g_settings.vanillaIdle;
     // The ground along the way the input points: stairs have their own sentences.
     if (s.move.length() > 0.1f) {
-        const Vec2 forward = headingDir(s.yaw), way = (forward * s.move.z + Vec2{-forward.z, forward.x} * s.move.x).normalized();
+        const Vec2 forward = headingDir(input.facing), way = (forward * input.move.z + Vec2{-forward.z, forward.x} * input.move.x).normalized();
         input.slope = s.slope.gradient().dot(way);
     }
     // Speeds: running when the game would run. A walk is slower up or down a
@@ -1042,7 +1068,23 @@ void OnRigidVelocity(RE::bhkCharacterController* controller, const RE::hkVector4
 class ToggleSink : public RE::BSTEventSink<RE::InputEvent*> {
 public:
     RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* events, RE::BSTEventSource<RE::InputEvent*>*) override {
-        if (!events || !g_settings.hotkey || g_hotkeyCapture) return RE::BSEventNotifyControl::kContinue;
+        if (!events) return RE::BSEventNotifyControl::kContinue;
+        // The movement keys and the left stick as they are pressed: another
+        // mod may turn them into "forward" and a slow turn of the character
+        // before the game's own movement input says anything of the direction.
+        if (auto* names = RE::UserEvents::GetSingleton()) {
+            for (auto* event = *events; event; event = event->next) {
+                if (const auto* button = event->AsButtonEvent()) {
+                    const auto& name = button->QUserEvent();
+                    const int key = name == names->forward ? 0 : name == names->back ? 1 : name == names->strafeLeft ? 2 : name == names->strafeRight ? 3 : -1;
+                    if (key >= 0) g_rawKeys[key] = button->Value() > 0;
+                } else if (event->GetEventType() == RE::INPUT_EVENT_TYPE::kThumbstick) {
+                    const auto* stick = static_cast<const RE::ThumbstickEvent*>(event);
+                    if (stick->IsLeft()) g_rawStickX = stick->xValue, g_rawStickY = stick->yValue;
+                }
+            }
+        }
+        if (!g_settings.hotkey || g_hotkeyCapture) return RE::BSEventNotifyControl::kContinue;
         if (auto* ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) return RE::BSEventNotifyControl::kContinue;
         for (auto* event = *events; event; event = event->next) {
             const auto* button = event->AsButtonEvent();
@@ -1376,6 +1418,7 @@ void __stdcall RenderSettings() {
     g_gui.sliderFloat("Forward speed (m/s)", &s.tuning.forwardSpeed, 0.5f, 2.2f, "%.2f", 0);
     g_gui.sliderFloat("Backward speed (m/s)", &s.tuning.backSpeed, 0.3f, 1.6f, "%.2f", 0);
     g_gui.sliderFloat("Sideways speed (m/s)", &s.tuning.strafeSpeed, 0.3f, 1.6f, "%.2f", 0);
+    g_gui.checkbox("Body turns to face the way it is going (off: faces the camera's way, steps sideways and back)", &s.tuning.faceTravel);
     g_gui.sliderFloat("Running speed (m/s)", &s.runSpeed, 2.2f, 4.2f, "%.2f", 0);
     g_gui.sliderFloat("Speeding up (half-life, s)", &s.tuning.accelHalflife, 0.05f, 1.5f, "%.2f", 0);
     g_gui.sliderFloat("Slowing down (half-life, s)", &s.tuning.decelHalflife, 0.05f, 1.5f, "%.2f", 0);
@@ -1452,6 +1495,7 @@ void __stdcall RenderSettings() {
         WriteSetting(L"SneakDepth", number(s.posture.crouchDepth, 2));
         WriteSetting(L"SneakLean", number(s.posture.crouchLean, 0));
         WriteSetting(L"DriveCapsule", s.driveCapsule ? "1" : "0");
+        WriteSetting(L"FaceTravel", s.tuning.faceTravel ? "1" : "0");
         WriteSetting(L"KeepNativeHead", s.keepNativeHead ? "1" : "0");
         WriteSetting(L"FootRaycasts", s.footRays ? "1" : "0");
         WriteSetting(L"GroundAdapt", number(s.ground, 2));

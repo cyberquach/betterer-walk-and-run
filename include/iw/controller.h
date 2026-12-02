@@ -41,6 +41,11 @@ struct Tuning {
     float textGuidance = 2.0f, pathGuidance = 1.5f;
     int waypointFrames = 10;     // frames between the points of the path
     bool facePath = true;        // the path also says which way to face
+    // The body turns to face the way it is going, and walks or runs there
+    // forwards: a change of direction is a turn, which the model does well,
+    // not a change from a walk to a sidestep under a body that looks ahead.
+    // Off, the body faces where the input's facing says and steps sideways or back.
+    bool faceTravel = true;
     float turnLead = 0.35f;      // seconds a slow, steady turn of the facing is led by
     // After every change of the kind of movement, and every so often within
     // one, the body is held this long to whole poses of the kind's own clip
@@ -58,6 +63,10 @@ struct Input {
     bool active = false;
     bool always = false;  // generated standing too: taken over without input, never handed back for standing
     bool crouched = false;  // sneaking: the sneak sentences are used
+    // Where the way of going is being turned to, when that is known ahead of
+    // the turn itself: the path ahead bends on to it.
+    bool aimed = false;
+    float aim = 0;  // model heading
     bool fast = false;      // run mode: while sneaking, the fast sneak's sentence rather than the creep's
     float slope = 0;        // rise per metre of the ground along `move`: + uphill
 };
@@ -151,6 +160,7 @@ private:
         void advance(Vec2 goal, const Tuning& tuning, float dt);
     };
     Vec2 inputVelocity() const;
+    Vec2 aimedVelocity() const;
     Vec2 nativeVelocity() const;
     Vec2 velocityAfter(float seconds) const;
     bool nativeHistory(double from, Pose* history) const;
@@ -164,7 +174,7 @@ private:
     Wanted wanted_;
     Vec2 asked_;
     Kind askedKind_ = Kind::Stand;
-    float askedFacing_ = 0, lastFacing_ = 0, turnRate_ = 0;
+    float askedFacing_ = 0, askedAim_ = 0, lastFacing_ = 0, turnRate_ = 0;
     double last_ = -1, requested_ = -1e9, stoodSince_ = -1, pendingSince_ = 0;
     std::uint64_t nextId_ = 1, pending_ = 0;
     Vec2 shift_;

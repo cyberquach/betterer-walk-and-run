@@ -9,6 +9,7 @@ constexpr float kDirectionChange = 0.92f;  // cosine between wanted directions
 constexpr float kFacingChange = 0.26f;     // radians
 constexpr double kMinInterval = 0.15;      // seconds between requests
 constexpr double kNativeKept = 2.2;        // seconds of the game's poses kept
+constexpr float kTurnRate = 3.5f;          // radians per second a body turns the way it is going at most
 constexpr float kLookAhead = 0.25f;        // seconds
 constexpr int kKeptBehind = kHistory + 8;  // frames kept behind the one shown
 }  // namespace
@@ -44,20 +45,36 @@ void Walker::observeNative(double now, const Pose& pose) {
 // Moves the wanted speed and direction `dt` on toward the input's: the speed
 // eases, more slowly up than down, and the direction turns.
 void Walker::Wanted::advance(Vec2 goal, const Tuning& tuning, float dt) {
-    const float want = goal.length();
+    float want = goal.length();
     const bool moving = speed >= 0.05f;
+    const float to = want > 1e-3f ? std::atan2(goal.x, goal.z) : angle;
+    // Facing the way it goes, a sharp change of direction is made as a body
+    // makes one: slowed for, the more the sharper, and turned through no
+    // faster than a body turns, so the way round is a short one and the body
+    // is never carried sideways along it.
+    if (tuning.faceTravel && moving) {
+        const float half = std::cos(wrapAngle(to - angle) * 0.5f);
+        want *= 0.25f + 0.75f * half * half;
+    }
     springTo(&speed, &speedRate, want, want > speed ? tuning.accelHalflife : tuning.decelHalflife, dt);
-    if (want <= 1e-3f) return;
-    const float to = std::atan2(goal.x, goal.z);
+    if (goal.length() <= 1e-3f) return;
     // From a stand there is no direction to turn from.
-    if (!moving) angle = to, angleRate = 0;
-    else springTo(&angle, &angleRate, angle + wrapAngle(to - angle), tuning.turnHalflife, dt);
+    if (!moving) {
+        angle = to, angleRate = 0;
+    } else {
+        const float before = angle;
+        springTo(&angle, &angleRate, angle + wrapAngle(to - angle), tuning.turnHalflife, dt);
+        if (tuning.faceTravel) {
+            angle = before + std::clamp(angle - before, -kTurnRate * dt, kTurnRate * dt);
+            angleRate = std::clamp(angleRate, -kTurnRate, kTurnRate);
+        }
+    }
     angle = wrapAngle(angle);
 }
 
 Vec2 Walker::velocityAfter(float seconds) const {
     Wanted then = wanted_;
-    then.advance(inputVelocity(), tuning, seconds);
+    then.advance(aimedVelocity(), tuning, seconds);
     return Vec2{std::sin(then.angle), std::cos(then.angle)} * std::max(then.speed, 0.0f);
 }
 
@@ -83,8 +100,16 @@ Vec2 Walker::inputVelocity() const {
     if (move.length() > 1) move = move.normalized();
     const Vec2 forward = headingDir(input_.facing);
     const Vec2 right{-forward.z, forward.x};
+    if (tuning.faceTravel) return (forward * move.z + right * move.x) * tuning.forwardSpeed;
     const float along = move.z * (move.z > 0 ? tuning.forwardSpeed : tuning.backSpeed);
     return forward * along + right * (move.x * tuning.strafeSpeed);
+}
+
+// The velocity the input is on its way to: its own, turned to where it is aimed.
+Vec2 Walker::aimedVelocity() const {
+    const Vec2 now = inputVelocity();
+    if (!input_.aimed || now.length() < 1e-3f) return now;
+    return headingDir(input_.aim) * now.length();
 }
 
 Kind Walker::wantedKind() const {
@@ -94,12 +119,14 @@ Kind Walker::wantedKind() const {
     const float speed = goal.length();
     const bool sneak = input_.crouched;
     if (speed < 0.15f) {
-        const bool turning = !stream_.empty() && std::fabs(wrapAngle(input_.facing - headingOf(stream_.at(stream_.last()).pose))) > 0.6f;
+        const bool turning = !tuning.faceTravel && !stream_.empty() && std::fabs(wrapAngle(input_.facing - headingOf(stream_.at(stream_.last()).pose))) > 0.6f;
         if (turning) return sneak ? Kind::SneakTurn : Kind::Turn;
         return sneak ? Kind::SneakStand : Kind::Stand;
     }
     const Vec2 forward = headingDir(input_.facing);
-    const float along = goal.dot(forward), aside = goal.dot(Vec2{-forward.z, forward.x});  // + to the right
+    // Facing the way it goes, every way is forwards.
+    const float along = tuning.faceTravel ? speed : goal.dot(forward);
+    const float aside = tuning.faceTravel ? 0.0f : goal.dot(Vec2{-forward.z, forward.x});  // + to the right
     // A sneak has speeds of its own, so its pace is the game's mode, not a speed.
     const bool run = sneak ? input_.fast : speed >= tuning.runAt;
     if (std::fabs(along) >= std::fabs(aside)) {
@@ -114,7 +141,7 @@ Kind Walker::wantedKind() const {
 void Walker::update(double now) {
     const float dt = last_ < 0 ? 0.0f : static_cast<float>(std::clamp(now - last_, 0.0, 0.1));
     last_ = now;
-    const Vec2 goal = inputVelocity();
+    const Vec2 goal = aimedVelocity();
     // While the game owns the body the springs start from how it is moving
     // the body: out of a sprint, a roll or a jump the walk carries on at that
     // pace and eases to what is asked, instead of starting from a stand.
@@ -231,7 +258,7 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
     // The path: from where the hips are, along the velocity the springs
     // will take the input to, facing where the character should face by then.
     Wanted then = wanted_;
-    const Vec2 goal = inputVelocity();
+    const Vec2 goal = aimedVelocity();
     then.advance(goal, tuning, lead);
     // The kind's own clip, to be held to for a while when the kind has
     // just changed or has gone long without.
@@ -249,16 +276,31 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
     float travelled = 0;
     for (int f = 0; f < kGenerated; ++f) {
         then.advance(goal, tuning, kDt);
-        const float speed = std::max(then.speed, 0.0f);
-        const Vec2 velocity = Vec2{std::sin(then.angle), std::cos(then.angle)} * speed;
+        float speed = std::max(then.speed, 0.0f);
+        Vec2 velocity = Vec2{std::sin(then.angle), std::cos(then.angle)} * speed;
+        const float time = (f + 1) * kDt;
+        if (tuning.faceTravel && goal.length() > 0.15f) {
+            // The body goes the way it faces, and it can only turn so fast
+            // from how it faces now: the way round is the body's own turn,
+            // not one begun while the model was still being asked, which the
+            // hips would be sent along with the body still facing the old way.
+            // What is left of the turn is slowed for.
+            const float to = std::atan2(goal.x, goal.z);
+            const float way = current + std::clamp(wrapAngle(to - current), -kTurnRate * time, kTurnRate * time);
+            const float half = std::cos(wrapAngle(to - way) * 0.5f);
+            speed = std::min(speed, goal.length() * std::max(half * half, 0.1f));
+            velocity = headingDir(way) * speed;
+        }
         at = at + velocity * kDt;
         travelled += velocity.length() * kDt;
-        const float time = (f + 1) * kDt;
         // A turn is taken at a pace a body can turn at.
         // Only a slow, steady turn is led: a quick look somewhere else
         // ends where it ends, and leading it carries the body past.
         const float steady = 1.0f - std::clamp((std::fabs(turnRate_) - 1.0f) / 0.6f, 0.0f, 1.0f);
-        const float ahead = input_.facing + turnRate_ * std::min(lead + time, 1.0f) * tuning.turnLead * steady;
+        // Facing the way it goes: the way the path runs at this point, and
+        // standing, the way the body already faces.
+        const float ahead = tuning.faceTravel ? (goal.length() > 0.15f ? std::atan2(goal.x, goal.z) : current)
+                                              : input_.facing + turnRate_ * std::min(lead + time, 1.0f) * tuning.turnLead * steady;
         const float turn = std::clamp(wrapAngle(ahead - current), -3.5f * time, 3.5f * time);
         // A whole pose of the clip: only once the body is going at the
         // clip's speed, and never in the next half second, which is the
@@ -291,6 +333,7 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
     asked_ = request->velocity;
     askedKind_ = kind;
     askedFacing_ = input_.facing;
+    askedAim_ = input_.aimed ? input_.aim : input_.facing;
     pending_ = request->id;
     requested_ = now;
     stats_.lead = lead;
@@ -333,7 +376,8 @@ bool Walker::makeRequest(double now, Request* request) {
         const float range = a > b ? std::max(kTopSpeed - b, 0.0f) : b;
         due = (a > 1e-3f && b <= 1e-3f) || std::fabs(a - b) > std::max(range * kSpeedChange, kTopSpeed * 0.1f) ||
               (a > 0.15f && b > 0.15f && wanted.dot(asked_) < kDirectionChange * a * b) ||
-              std::fabs(wrapAngle(input_.facing - askedFacing_)) > kFacingChange || wantedKind() != askedKind_;
+              (!tuning.faceTravel && std::fabs(wrapAngle(input_.facing - askedFacing_)) > kFacingChange) ||
+              (input_.aimed && std::fabs(wrapAngle(input_.aim - askedAim_)) > kFacingChange) || wantedKind() != askedKind_;
     }
     if (!due) return false;
     const double lead = std::clamp(stats_.latency * 1.25 + 0.03, 0.05, static_cast<double>(tuning.maxLead));

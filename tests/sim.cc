@@ -121,6 +121,11 @@ int main(int argc, char** argv) {
     std::vector<std::pair<std::string, std::string>> sentences;
     float latency = 0.3f, fps = 60, runSpeed = 4.2f;
     bool crouch = false, hunched = false, always = false;
+    // As under a mod that turns the character to the way the keys point, at
+    // this many radians a second, and hands on only "forward": with the way
+    // it is turning to told ahead, or not.
+    float turnedRate = 0, turnedYaw = 0;
+    bool turnedAim = false;
     std::string anchorDir;  // "off": no clips; a directory: clips kept there
     Tuning walker0;
     PostureTuning carriage;
@@ -137,6 +142,8 @@ int main(int argc, char** argv) {
         else if (a == "--guidance") { walker0.textGuidance = std::stof(next()); walker0.pathGuidance = std::stof(next()); }
         else if (a == "--anchors") anchorDir = next();
         else if (a == "--anchor") { walker0.anchorSeconds = std::stof(next()); walker0.anchorEvery = std::stof(next()); }
+        else if (a == "--face") walker0.faceTravel = std::string(next()) == "travel";
+        else if (a == "--turned") { turnedRate = std::stof(next()); turnedAim = std::string(next()) == "aim"; }
         else if (a == "--turn-lead") walker0.turnLead = std::stof(next());
         else if (a == "--stairs-at") walker0.stairsAt = std::stof(next());
         else if (a == "--ahead") walker0.keepAhead = std::stof(next());
@@ -243,7 +250,8 @@ int main(int argc, char** argv) {
         const int frames = static_cast<int>(segment.seconds * fps);
         // Per-segment measurements, over its second half so starts and stops do not blur them.
         float moved = 0, headingError = 0, gapSum = 0, slide = 0, slideTime = 0, kneeLow = 180, kneeHigh = 0, hipsSum = 0, floatSum = 0, tiltSum = 0;
-        int counted = 0;
+        int counted = 0, skewN = 0;
+        float skewSum = 0, skewPeak = 0;
         // Stride times: from one planting of the left foot to the next.
         double plantedAt = -1;
         bool wasDown = true;
@@ -259,6 +267,15 @@ int main(int argc, char** argv) {
             input.move = segment.move;
             input.facing = facing;
             input.active = true;
+            if (turnedRate > 0 && segment.move.length() > 0.1f) {
+                const float to = facing + std::atan2(segment.move.x, segment.move.z);
+                const float step = turnedRate * static_cast<float>(dt);
+                turnedYaw = wrapAngle(turnedYaw + std::clamp(wrapAngle(to - turnedYaw), -step, step));
+                input.move = {0, std::min(segment.move.length(), 1.0f)};
+                input.facing = turnedYaw;
+                input.aimed = turnedAim;
+                input.aim = to;
+            }
             if (segment.move.length() > 0.1f) {
                 const Vec2 forward = headingDir(facing), way = (forward * segment.move.z + Vec2{-forward.z, forward.x} * segment.move.x).normalized();
                 input.slope = terrain(ground, capsule + way * 0.5f) - terrain(ground, capsule - way * 0.5f);
@@ -355,6 +372,18 @@ int main(int argc, char** argv) {
                 }
                 wasDown = down;
             }
+            // The change itself: how far the body faces from the way it is
+            // going over the first second and a half of the segment.
+            if (walker.owning() && static_cast<float>(f) * dt < 1.5f) {
+                const Vec2 going = walker.velocity(now);
+                if (std::getenv("IW_TRACE") && f % 6 == 0)
+                    std::printf("  t %.1f speed %.2f going %+4.0f body %+4.0f\n", static_cast<float>(f) * dt, going.length(),
+                                headingOf(going) * 180 / kPi, headingOf(raw) * 180 / kPi);
+                if (going.length() > 0.3f) {
+                    const float skew = std::fabs(wrapAngle(headingOf(raw) - headingOf(going))) * 180 / kPi;
+                    skewSum += skew, ++skewN, skewPeak = std::max(skewPeak, skew);
+                }
+            }
             if (f >= frames / 2 && walker.owning()) {
                 const Contacts contact = walker.contacts(now);
                 // Measured across the model's own hip line.
@@ -397,6 +426,7 @@ int main(int argc, char** argv) {
                     headingError / n * 180 / kPi, gapSum / n * 100, slide / planted, kneeLow, kneeHigh, hipsSum / n,
                     floatSum / std::max(slideTime / dt, 1.0f), tiltSum / n, static_cast<unsigned long long>(walker.stats().generations - generationsBefore),
                     walker.owning() ? "" : (std::string("  [game: ") + walker.lastRelease() + "]").c_str());
+        if (skewN) std::printf("%-16s at the change the body faces %.0f degrees off its way on average, %.0f at most\n", "", skewSum / static_cast<float>(skewN), skewPeak);
         if (strideHigh > 0) std::printf("%-16s strides %.2f..%.2f s\n", "", strideLow, strideHigh);
     }
     const auto& s = walker.stats();
