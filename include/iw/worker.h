@@ -16,14 +16,15 @@ namespace iw {
 class Worker {
 public:
     struct Options {
-        std::filesystem::path model, library;
+        std::filesystem::path directory, library;  // the ARDY graphs; the onnxruntime library
         bool gpu = true, allowCpu = true;
         int adapter = 0, cpuThreads = 4;
     };
-    // Runs on the worker thread; `motions` is null when generation failed.
-    using Done = std::function<void(const Request&, const float* motions, int tokens)>;
+    // Runs on the worker thread; `features` ([80][330]) is null when generation failed.
+    using Done = std::function<void(const Request&, const float* features)>;
     using Log = std::function<void(const std::string&)>;
-    Worker(Options options, Done done, Log log);
+    // `bank` gives each request the embedding of its kind's sentence; it outlives the worker.
+    Worker(Options options, const PromptBank* bank, Done done, Log log);
     ~Worker();
     void submit(const Request& request);
     bool ready() const { return ready_; }
@@ -40,10 +41,13 @@ public:
 
 private:
     void run();
+    bool generate(const Request& request, std::vector<float>* features);
     Options options_;
+    const PromptBank* bank_;
     Done done_;
     Log log_;
-    Runtime runtime_;
+    ArdyRuntime runtime_;
+    ArdyInput input_;
     std::string loadStatus_;
     std::mutex mutex_;
     std::condition_variable wake_;

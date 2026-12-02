@@ -9,8 +9,9 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 set(ORT_INCLUDE "" CACHE PATH "Directory containing onnxruntime_c_api.h")
-add_library(iw_core STATIC src/core/soma.cc src/core/model.cc src/core/controller.cc src/core/targets.cc src/core/style.cc
-  src/core/ground.cc src/core/posture.cc src/core/retarget.cc src/core/runtime.cc src/core/worker.cc)
+add_library(iw_core STATIC src/core/skeleton.cc src/core/ardy.cc src/core/controller.cc src/core/moves.cc src/core/style.cc
+  src/core/ground.cc src/core/posture.cc src/core/retarget.cc src/core/runtime.cc src/core/worker.cc src/core/prompts.cc
+  src/core/tokenizer.cc)
 target_include_directories(iw_core PUBLIC include)
 target_include_directories(iw_core SYSTEM PRIVATE ${ORT_INCLUDE})
 target_compile_options(iw_core PRIVATE -Wall -Wextra)
@@ -20,6 +21,6 @@ enable_testing()
 add_executable(core_test tests/core_test.cc)
 target_link_libraries(core_test PRIVATE iw_core)
 add_test(NAME core COMMAND core_test)
-# Needs the model and an ONNX Runtime library: see README.
+# Needs the ARDY graphs and an ONNX Runtime library: see README.
 add_executable(sim tests/sim.cc)
 target_link_libraries(sim PRIVATE iw_core)

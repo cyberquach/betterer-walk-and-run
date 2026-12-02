@@ -66,10 +66,11 @@ Pose Stylist::apply(const Pose& input, Vec2 velocity, float dt, const StyleTunin
     // The spine gives the movement back, so the chest and head stay level.
     const float counter = std::clamp(tuning.chestCounter, 0.0f, 1.0f);
     const Vec3 swayVector = toRotVec(sway);
-    pose.rot[kSpine1] = (fromRotVec(swayVector * (1 - 0.4f * counter)) * input.rot[kSpine1]).normalized();
-    pose.rot[kSpine2] = (fromRotVec(swayVector * (1 - 0.75f * counter)) * input.rot[kSpine2]).normalized();
+    pose.rot[kSpine1] = (fromRotVec(swayVector * (1 - 0.3f * counter)) * input.rot[kSpine1]).normalized();
+    pose.rot[kSpine2] = (fromRotVec(swayVector * (1 - 0.55f * counter)) * input.rot[kSpine2]).normalized();
+    pose.rot[kSpine3] = (fromRotVec(swayVector * (1 - 0.8f * counter)) * input.rot[kSpine3]).normalized();
     const Quat chest = fromRotVec(swayVector * (1 - counter));
-    for (int j = kChest; j <= kRightMiddleEnd; ++j) pose.rot[j] = (chest * input.rot[j]).normalized();
+    for (int j = kChest; j <= kLeftThumb; ++j) pose.rot[j] = (chest * input.rot[j]).normalized();
 
     // Arms a little closer to the body.
     const float in = amount * tuning.armsIn * kRadians;

@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <map>
 #include <mutex>
 
 #include "iw/controller.h"
@@ -37,15 +38,17 @@ struct Settings {
     bool keepNativeHead = true;
     bool footRays = true;
     bool sneak = true;           // also generated while sneaking
-    bool clipTargets = true;     // steer by the demo's own target poses, when they are installed
-    bool sneakClips = true;      // and sneak by its crouched ones, instead of lowering the walk
+    bool parkourMoves = true;    // climbs and vaults of SkyParkour are generated through its own poses, once seen
+    bool sneakLower = true;      // sneaking also lowers the hips afterwards, whatever the sentence gives
+    bool bakePrompts = true;     // new sentences are encoded in game, on the CPU
+    int bakeThreads = 6;
     bool pickUp = true;          // reach down for things picked up
     float runSpeed = 4.2f;       // metres per second when the game is in run mode
     float sneakPace = 1.0f;      // sneaking speed as a share of walking speed
     float blendSeconds = 0.35f;
     float ground = 1.0f;  // how much of the measured ground the feet and hips follow
     bool useDirectML = true;
-    bool allowCpu = true;
+    bool allowCpu = false;  // generation is for the GPU; on a CPU it takes a third of a second
     int adapter = 0;
     int cpuThreads = 4;
     Tuning tuning;
@@ -65,6 +68,28 @@ float ReadFloat(const wchar_t* key, float fallback, float low, float high) {
 int ReadInt(const wchar_t* key, int fallback) {
     return static_cast<int>(GetPrivateProfileIntW(L"General", key, fallback, g_ini.c_str()));
 }
+std::string Narrow(const wchar_t* text) {
+    const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    std::string out(size > 0 ? size - 1 : 0, '\0');
+    if (size > 1) WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), size, nullptr, nullptr);
+    return out;
+}
+std::wstring Widen(const std::string& text) {
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    std::wstring out(size > 0 ? size - 1 : 0, L'\0');
+    if (size > 1) MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, out.data(), size);
+    return out;
+}
+// The sentence each kind of movement is generated under: [Prompts] in the INI.
+void LoadPrompts(PromptBank* bank) {
+    for (int k = 0; k < kKinds; ++k) {
+        const Kind kind = static_cast<Kind>(k);
+        wchar_t text[600];
+        GetPrivateProfileStringW(L"Prompts", Widen(kindInfo(kind).key).c_str(), L"", text, 600, g_ini.c_str());
+        const std::string sentence = tidyPrompt(Narrow(text));
+        if (!sentence.empty()) bank->setText(kind, sentence);
+    }
+}
 void LoadSettings() {
     auto& s = g_settings;
     s.enabled = ReadInt(L"Enabled", 1) != 0;
@@ -74,17 +99,19 @@ void LoadSettings() {
     s.keepNativeHead = ReadInt(L"KeepNativeHead", 1) != 0;
     s.footRays = ReadInt(L"FootRaycasts", 1) != 0;
     s.sneak = ReadInt(L"Sneaking", 1) != 0;
-    s.clipTargets = ReadInt(L"ClipTargets", 1) != 0;
-    s.sneakClips = ReadInt(L"SneakClips", 1) != 0;
+    s.parkourMoves = ReadInt(L"ParkourMoves", 1) != 0;
     s.pickUp = ReadInt(L"PickUpReach", 1) != 0;
     s.tuning.accelHalflife = ReadFloat(L"SpeedUpHalflife", s.tuning.accelHalflife, 0.05f, 1.5f);
     s.tuning.decelHalflife = ReadFloat(L"SlowDownHalflife", s.tuning.decelHalflife, 0.05f, 1.5f);
     s.tuning.turnHalflife = ReadFloat(L"TurnHalflife", s.tuning.turnHalflife, 0.05f, 1.0f);
-    s.tuning.horizon = ReadFloat(L"TargetSeconds", s.tuning.horizon, 0.6f, 1.6f);
-    s.tuning.pace = ReadFloat(L"TargetPace", s.tuning.pace, 0.7f, 1.3f);
-    s.tuning.earlyFrames = std::clamp(ReadInt(L"EarlyFrames", s.tuning.earlyFrames), 0, 20);
-    s.tuning.minTokens = std::clamp(ReadInt(L"MinTokens", s.tuning.minTokens), 6, 16);
-    s.tuning.maxTokens = std::clamp(ReadInt(L"MaxTokens", s.tuning.maxTokens), s.tuning.minTokens, 16);
+    s.tuning.textGuidance = ReadFloat(L"TextGuidance", s.tuning.textGuidance, 0.0f, 8.0f);
+    s.tuning.pathGuidance = ReadFloat(L"PathGuidance", s.tuning.pathGuidance, 0.0f, 6.0f);
+    s.tuning.poseGuidance = ReadFloat(L"PoseGuidance", s.tuning.poseGuidance, 0.0f, 6.0f);
+    s.tuning.keepAhead = ReadFloat(L"KeepAhead", s.tuning.keepAhead, 0.5f, 1.6f);
+    s.tuning.runAt = ReadFloat(L"RunSentenceFrom", s.tuning.runAt, 1.5f, 4.0f);
+    s.sneakLower = ReadInt(L"SneakLower", 1) != 0;
+    s.bakePrompts = ReadInt(L"BakePrompts", 1) != 0;
+    s.bakeThreads = std::clamp(ReadInt(L"BakeThreads", s.bakeThreads), 1, 32);
     s.runSpeed = ReadFloat(L"RunSpeed", s.runSpeed, 2.2f, 4.2f);
     s.sneakPace = ReadFloat(L"SneakPace", s.sneakPace, 0.3f, 1.0f);
     s.posture.lean = ReadFloat(L"BackLean", s.posture.lean, 0.0f, 10.0f);
@@ -99,7 +126,7 @@ void LoadSettings() {
     s.blendSeconds = ReadFloat(L"BlendSeconds", s.blendSeconds, 0.05f, 1.0f);
     s.ground = ReadFloat(L"GroundAdapt", s.ground, 0.0f, 1.5f);
     s.useDirectML = ReadInt(L"UseDirectML", 1) != 0;
-    s.allowCpu = ReadInt(L"AllowCpuFallback", 1) != 0;
+    s.allowCpu = ReadInt(L"AllowCpuFallback", 0) != 0;
     s.adapter = ReadInt(L"Adapter", 0);
     s.cpuThreads = std::clamp(ReadInt(L"CpuThreads", s.cpuThreads), 1, 16);
     s.tuning.forwardSpeed = ReadFloat(L"ForwardSpeed", s.tuning.forwardSpeed, 0.5f, 2.2f);
@@ -183,7 +210,15 @@ struct State {
     const char* modeWhy = "not checked yet";
     std::uint64_t modeTick = 0;
     bool running = false, sneaking = false, midair = false;
-    bool crouchClips = false;  // sneaking, and generated crouched rather than lowered afterwards
+    // Another mod's move (a climb, a vault): recorded the first time, then
+    // generated through the record.
+    bool parkour = false, parkourOurs = false;
+    std::string parkourKey, parkourNote = "none seen yet";
+    MoveRecorder recorder;
+    int movesPlayed = 0, movesRecorded = 0;
+    double parkourSince = 0;
+    bool crouchClips = false;  // sneaking, and generated crouched (its sentence is baked) rather than lowered afterwards
+    int parkourLedge = 0;
 
     // Something being picked up: the game's own pick-up waits until the hand is there.
     RE::ObjectRefHandle pickUp;
@@ -210,6 +245,7 @@ struct State {
     Inertia inertia;        // game animation to generated and back, bone-local
     std::uint32_t seenSplice = 0;
     bool wasOwning = false, lastWrote = false;
+    float held = 0;  // 0..1: how far the held bones are at their rest places
     const char* poseSkip = "";
 
     // For the status page.
@@ -222,7 +258,9 @@ struct State {
 } g_state;
 
 std::atomic<Worker*> g_worker{nullptr};
-TargetBank g_targets;  // loaded once with the model, then only read
+std::map<std::string, Move> g_moves;  // recorded moves by name; main thread, under the state's lock
+PromptBank g_bank;  // the sentences and their embeddings; has its own lock
+std::atomic<Baker*> g_baker{nullptr};
 std::atomic<std::uint64_t> g_nextReport{0};
 std::string g_device = "not started";
 
@@ -321,7 +359,21 @@ const RE::hkbNode* ActiveRoot(const RE::hkbBehaviorGraph& graph) {
 
 // Why the body belongs to the game right now, or null when it is free:
 // anything but standing, walking, running and sneaking stays the game's.
-const char* BodyBusy(RE::Actor* actor) {
+// A climb, vault or step of SkyParkour, and which: the same kind of ledge
+// always plays the same animation.
+bool Parkour(RE::Actor* actor, std::string* key, int* kind) {
+    bool on = false;
+    if (!actor->GetGraphVariableBool("SkyParkourOngoing", on) || !on) return false;
+    std::int32_t ledge = 0, variant = 0;
+    actor->GetGraphVariableInt("SkyParkourLedge", ledge);
+    actor->GetGraphVariableInt("SkyParkourGrabVariant", variant);
+    *key = std::format("skyparkour_{}_{}", ledge, variant);
+    *kind = ledge;
+    return true;
+}
+
+// `ours`: a SkyParkour move is being generated, so it is no reason to yield.
+const char* BodyBusy(RE::Actor* actor, bool ours) {
     auto* state = actor->AsActorState();
     if (actor->IsDead()) return "dead";
     if (actor->IsInKillMove()) return "in a kill move";
@@ -334,6 +386,20 @@ const char* BodyBusy(RE::Actor* actor) {
     if (state->IsWeaponDrawn()) return "weapon or spell drawn";
     if (actor->IsInCombat()) return "in combat";
     if (actor->IsStaggering()) return "staggering";
+    // Other mods' own movement: SkyParkour's climbs, vaults and slides, and
+    // Beam Walking Assist's balancing along a beam or fence.
+    bool on = false;
+    if ((!ours && actor->GetGraphVariableBool("SkyParkourOngoing", on) && on) || (actor->GetGraphVariableBool("SkyParkourSliding", on) && on))
+        return "climbing, vaulting or sliding (SkyParkour)";
+    static RE::TESGlobal* beam[2] = {nullptr, nullptr};
+    static bool looked = false;
+    if (!looked) {
+        looked = true;
+        if (auto* data = RE::TESDataHandler::GetSingleton())
+            for (int i = 0; i < 2; ++i) beam[i] = data->LookupForm<RE::TESGlobal>(0x800 + i, "Beam Walk.esp");
+    }
+    for (auto* global : beam)
+        if (global && global->value == 1.0f) return "balancing along a beam (Beam Walking Assist)";
     return nullptr;
 }
 
@@ -375,9 +441,87 @@ bool CastDown(RE::bhkWorld* world, RE::Actor* actor, RE::NiPoint3 at, float up, 
     return true;
 }
 
+// Follows another mod's move from its first frame to its last. The first
+// time a move is seen it is the game's, and recorded; after that the body is
+// generated through the record. True while it is being generated.
+bool FollowParkour(State& s, bool on, const std::string& key, int ledge) {
+    if (on && !s.parkour) {
+        s.parkour = true;
+        s.parkourOurs = false;
+        s.parkourSince = s.clock;
+        s.parkourKey = key;
+        s.parkourLedge = ledge;
+        const std::filesystem::path file = g_directory / L"moves" / (key + ".iwm");
+        auto found = g_moves.find(key);
+        if (found == g_moves.end()) {
+            Move move;
+            std::string why;
+            if (move.load(file, &why)) found = g_moves.emplace(key, std::move(move)).first;
+            else if (std::filesystem::exists(file)) SKSE::log::info("move {}: the record could not be read ({})", key, why);
+        }
+        if (found != g_moves.end()) {
+            if (g_settings.parkourMoves && s.haveFrame && s.walker.owning()) {
+                s.walker.play(found->second, parkourKind(ledge), s.clock, s.capsule, s.yaw);
+                s.parkourOurs = s.walker.moving();
+            }
+            if (s.parkourOurs) {
+                ++s.movesPlayed;
+                s.parkourNote = std::format("{} generated through its record ({:.2f} s) as \"{}\"", key, found->second.seconds(), g_bank.text(parkourKind(ledge)));
+            } else {
+                s.parkourNote = std::format("{} left to the game: {}", key, !g_settings.parkourMoves ? "generating moves is switched off" : "the body was the game's when it began");
+            }
+        } else if (s.haveFrame) {
+            s.recorder.begin(s.clock, s.capsule, s.yaw);
+            s.parkourNote = std::format("{} seen for the first time: recording it", key);
+        }
+        SKSE::log::info("move: {}", s.parkourNote);
+    } else if (!on && s.parkour) {
+        s.parkour = false;
+        if (s.recorder.recording()) {
+            Move move;
+            const std::filesystem::path file = g_directory / L"moves" / (s.parkourKey + ".iwm");
+            if (!s.recorder.finish(&move)) s.parkourNote = std::format("{} could not be recorded (too short, or frames were missed); it will be tried again", s.parkourKey);
+            else if (!move.save(file)) s.parkourNote = std::format("{} was recorded but could not be saved to {}", s.parkourKey, file.string());
+            else {
+                s.parkourNote = std::format("{} recorded ({:.2f} s); it is generated from the next time on", s.parkourKey, move.seconds());
+                g_moves[s.parkourKey] = std::move(move);
+                ++s.movesRecorded;
+            }
+            SKSE::log::info("move: {}", s.parkourNote);
+        }
+        if (s.parkourOurs) {
+            s.walker.endMove();
+            SKSE::log::info("move: {} over after {:.2f} s{}", s.parkourKey, s.clock - s.parkourSince,
+                            s.walker.owning() ? "" : "; the body had been handed back on the way");
+        }
+        s.parkourOurs = false;
+    }
+    if (on && s.parkour && key != s.parkourKey && s.recorder.recording()) {
+        // It turned into another move on the way: not a record of either.
+        s.recorder.cancel();
+        s.parkourNote = std::format("{} changed into {} while recording; neither is kept", s.parkourKey, key);
+        SKSE::log::info("move: {}", s.parkourNote);
+    }
+    // The record ran out before the move did, or the body was lost: the
+    // rest is the game's.
+    if (s.parkourOurs && !(s.walker.owning() && s.walker.moving())) {
+        s.parkourOurs = false;
+        SKSE::log::info("move: {} went on after its record ended, or the body was lost; the rest is the game's", s.parkourKey);
+    }
+    return s.parkourOurs;
+}
+
 void OnPlayerUpdate(RE::PlayerCharacter* player, float delta) {
     g_originalPlayerUpdate(player, delta);
     if (!player) return;
+    bool parkourOurs = false;
+    {
+        std::string key;
+        int ledge = 0;
+        const bool on = Parkour(player, &key, &ledge);
+        std::lock_guard lock(g_state.mutex);
+        parkourOurs = FollowParkour(g_state, on, key, ledge);
+    }
     Vec2 move;
     const char* why = nullptr;
     auto* worker = g_worker.load();
@@ -391,7 +535,7 @@ void OnPlayerUpdate(RE::PlayerCharacter* player, float delta) {
     else if (!controls || !camera) why = "the game is not ready";
     else if (camera->IsInFirstPerson()) why = "first person";
     else if (map && !map->IsMovementControlsEnabled()) why = "movement controls are disabled";
-    else if (const char* busy = BodyBusy(player)) why = busy;
+    else if (const char* busy = BodyBusy(player, parkourOurs)) why = busy;
     if (!why) {
         move = {controls->data.moveInputVec.x, controls->data.moveInputVec.y};
         if (controls->data.autoMove) move = {0, 1};
@@ -419,7 +563,7 @@ void OnPlayerUpdate(RE::PlayerCharacter* player, float delta) {
     static std::uint64_t leftGround = 0;
     if (!midair) leftGround = 0;
     else if (!leftGround) leftGround = GetTickCount64();
-    if (!why && midair && GetTickCount64() - leftGround > 250) why = "in the air";
+    if (!why && midair && GetTickCount64() - leftGround > 250 && !parkourOurs) why = "in the air";
 
     // Ground under where the feet were last shown.
     State& s = g_state;
@@ -656,9 +800,11 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     tuning.backSpeed *= pace;
     tuning.strafeSpeed *= pace;
     s.walker.tuning = tuning;
-    s.walker.bank = g_settings.clipTargets && g_targets.loaded() ? &g_targets : nullptr;
-    s.crouchClips = s.sneaking && g_settings.sneakClips && s.walker.bank;
-    input.crouched = s.crouchClips;
+    // Sneaking is asked of the model by its sentences. Until those are
+    // baked the walk is generated upright and lowered afterwards.
+    input.crouched = s.sneaking;
+    // The sentences alone crouch by fits and starts, so by default the hips are lowered as well.
+    s.crouchClips = s.sneaking && !g_settings.sneakLower && g_bank.state(Kind::Sneak) == PromptBank::State::Ready;
 
     // A pick-up: stand, go down to the thing, let the game take it, come up.
     if (s.reach == State::Reach::Asked || s.reach == State::Reach::Down) {
@@ -699,17 +845,22 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
         s.lastCapsule = s.capsule;
         // The body stays within reach of the capsule: against a wall the
         // capsule stops and the walk is pulled back to it.
+        // In another mod's move the capsule is moved by that mod: the body
+        // goes with it, and keeps the place the record gives it.
+        const bool moving = s.parkourOurs && s.walker.moving();
+        if (moving) s.walker.followMove(s.clock, s.capsule, s.yaw);
+        const float reach = moving ? 1.2f : 0.3f;
         const Vec2 off = s.walker.sample(s.clock).rootXZ() - s.capsule;
         s.bodyOff = off.length();
-        if (s.bodyOff > 0.3f) {
-            s.walker.shift(off * (-(s.bodyOff - 0.3f) / s.bodyOff));
+        if (s.bodyOff > reach) {
+            s.walker.shift(off * (-(s.bodyOff - reach) / s.bodyOff));
             ++s.leashed;
         }
     }
     s.walker.update(s.clock);
     if (was && !s.walker.owning()) LogRelease(s);
     if (!was && s.walker.owning())
-        SKSE::log::info("body taken over: first clip {} frames, model answered in {:.0f} ms", s.walker.stats().frames,
+        SKSE::log::info("body taken over: first generation {} frames, model answered in {:.0f} ms", s.walker.stats().frames,
                         s.walker.stats().latency * 1000);
     Request request;
     if (worker && s.walker.makeRequest(s.clock, &request)) worker->submit(request);
@@ -748,7 +899,7 @@ bool Retarget(const State& s, const Pose& worldPose, const Xform* native, Xform*
     std::copy(native, native + s.rig.count, out);
     if (!fromModel(s.rig, pose, out)) return false;
     if (g_settings.keepNativeHead)
-        for (int j : {kNeck1, kHead})
+        for (int j : {kNeck, kHead})
             if (s.rig.bones[j] >= 0) out[s.rig.bones[j]].rot = native[s.rig.bones[j]].rot;
     return true;
 }
@@ -764,6 +915,19 @@ void WritePose(const State& s, const Channels& shown, RE::hkQsTransform* track, 
         alignas(16) float p[4];
         _mm_store_ps(p, track[b].translation.quad);
         track[b].translation.quad = _mm_setr_ps(shown.root.x, shown.root.y, shown.root.z, p[3]);
+    }
+}
+
+// The bones the body hangs from sit where they do at rest while it is
+// generated, eased there and back with the hand-over.
+void WriteHeld(const State& s, const Xform* native, RE::hkQsTransform* track, int count) {
+    for (int b = 0; b < s.rig.count && b < count; ++b) {
+        if (!s.rig.held(b)) continue;
+        const Vec3 at = lerp(native[b].pos, s.rig.restPos[b], s.held);
+        if (!at.finite()) continue;
+        alignas(16) float p[4];
+        _mm_store_ps(p, track[b].translation.quad);
+        track[b].translation.quad = _mm_setr_ps(at.x, at.y, at.z, p[3]);
     }
 }
 
@@ -796,6 +960,15 @@ Pose Shown(State& s, double now, float dt, bool continuous) {
         const float knee = kneeAngle(joints, side);
         s.kneeLow = std::min(s.kneeLow, knee);
         s.kneeHigh = std::max(s.kneeHigh, knee);
+    }
+    if (s.walker.moving()) {
+        // A climb or a vault is shown as generated: no gait to style, and
+        // no ground under the feet to stand them on.
+        s.stylist.reset();
+        s.posture.reset();
+        s.feet.reset();
+        s.haveFootPoints = false;
+        return raw;
     }
     const Vec2 velocity = s.walker.velocity(now);
     Pose styled = s.stylist.apply(raw, velocity, dt, g_settings.style);
@@ -841,7 +1014,7 @@ void ApplyPose(RE::hkbGenerator* generator, const RE::hkbContext* context, RE::h
     // refreshed by the update hook and must never be written through.
     if (!s.haveFrame || s.rigFailed || s.character != context->character || GetTickCount64() - s.lastTick > 200) return;
     const bool owning = s.walker.owning();
-    if (!owning && !s.wasOwning && !s.inertia.active && s.walker.state() == Walker::State::Native && !s.modeOn) return;
+    if (!owning && !s.wasOwning && !s.inertia.active && s.walker.state() == Walker::State::Native && !s.modeOn && !s.recorder.recording()) return;
     int count = 0;
     auto* track = PoseTrack(output, &count);
     if (!track || !supportsPoseCount(s.rig, count)) {
@@ -858,7 +1031,10 @@ void ApplyPose(RE::hkbGenerator* generator, const RE::hkbContext* context, RE::h
     const double now = s.clock;
     if (now == s.lastOutTime) {
         // Second evaluation within one frame: show the same pose again.
-        if (s.lastWrote) WritePose(s, {s.lastOut, s.lastOutRoot}, track, count);
+        if (s.lastWrote) {
+            WritePose(s, {s.lastOut, s.lastOutRoot}, track, count);
+            WriteHeld(s, native.data(), track, count);
+        }
         return;
     }
     const float since = static_cast<float>(now - s.lastOutTime);
@@ -874,6 +1050,7 @@ void ApplyPose(RE::hkbGenerator* generator, const RE::hkbContext* context, RE::h
             pose.root = fromActor.rotate(pose.root) + Vec3{s.capsule.x, 0, s.capsule.z};
             for (int j = 0; j < kJoints; ++j) pose.rot[j] = fromActor * pose.rot[j];
             s.walker.observeNative(now, pose);
+            s.recorder.add(now, pose, s.capsule, s.yaw);
             s.poseSkip = "";
         } else {
             s.poseSkip = "the pose could not be read as a humanoid";
@@ -937,8 +1114,14 @@ void ApplyPose(RE::hkbGenerator* generator, const RE::hkbContext* context, RE::h
     s.lastNative = nativeChannels.rotation;
     s.lastNativeRoot = nativeChannels.root;
     s.lastWrote = generated || s.inertia.active;
-    if (!s.lastWrote) return;  // plain game animation: nothing to write
+    if (!s.lastWrote) {  // plain game animation: nothing to write
+        s.held = 0;
+        return;
+    }
+    const float held = generated ? 1.0f : 0.0f;
+    s.held = continuous ? held + (s.held - held) * decay(dt, g_settings.blendSeconds * 0.25f) : held;
     WritePose(s, shown, track, count);
+    WriteHeld(s, native.data(), track, count);
     ++s.written;
 }
 
@@ -965,6 +1148,7 @@ RE::hkVector4 Steer(RE::bhkCharacterController* controller, const RE::hkVector4&
     std::lock_guard lock(s.mutex);
     if (s.controller != controller || !s.haveFrame || s.modelPerHavok <= 0 || GetTickCount64() - s.lastTick > 200) return native;
     if (!s.walker.owning()) return native;  // the game's body moves as the game moves it
+    if (s.walker.moving()) return native;   // so does a climb or a vault: the mod that plays it moves the capsule
     Vec2 drive = s.walker.velocity(s.clock) + (s.walker.sample(s.clock).rootXZ() - s.capsule) * 4.0f;
     if (!std::isfinite(drive.x) || !std::isfinite(drive.z)) return native;
     if (drive.length() > 8.5f) drive = drive * (8.5f / drive.length());
@@ -1000,11 +1184,11 @@ public:
     }
 };
 
-void Deliver(const Request& request, const float* motions, int tokens) {
+void Deliver(const Request& request, const float* motions) {
     State& s = g_state;
     std::lock_guard lock(s.mutex);
     if (motions)
-        s.walker.deliver(request, motions, tokens, s.clock);
+        s.walker.deliver(request, motions, s.clock);
     else
         s.walker.failed(request, s.clock);
 }
@@ -1016,17 +1200,31 @@ void EnsureWorker() {
     std::lock_guard lock(once);
     if (g_worker.load()) return;
     Worker::Options options;
-    options.model = g_directory / L"motionbricks_soma.onnx";
+    options.directory = g_directory;
     options.library = g_directory / L"onnxruntime.dll";
     options.gpu = g_settings.useDirectML;
     options.allowCpu = g_settings.allowCpu;
     options.adapter = g_settings.adapter;
     options.cpuThreads = g_settings.cpuThreads;
-    g_worker = new Worker(options, Deliver, [](const std::string& text) { SKSE::log::info("{}", text); });
-    SKSE::log::info("loading the model from {}", g_directory.string());
-    std::string why;
-    if (g_targets.load(g_directory / L"targets.bin", &why)) SKSE::log::info("target poses loaded: walking, running and sneaking are steered by whole poses");
-    else SKSE::log::info("targets.bin: {}; only the hips are steered and the model chooses the body", why);
+    // The sentences first: the worker reads their embeddings from its first run.
+    g_bank.setDirectories(g_directory / L"prompts", g_directory / L"prompt_cache");
+    LoadPrompts(&g_bank);
+    int ready = 0;
+    for (int k = 0; k < kKinds; ++k) ready += g_bank.state(static_cast<Kind>(k)) == PromptBank::State::Ready;
+    SKSE::log::info("sentences: {} of {} kinds of movement have their own embedding; {} wait to be baked", ready, kKinds, g_bank.pendingCount());
+    auto log = [](const std::string& text) { SKSE::log::info("{}", text); };
+    g_worker = new Worker(options, &g_bank, Deliver, log);
+    SKSE::log::info("loading ARDY from {}", g_directory.string());
+    if (g_settings.bakePrompts) {
+        Baker::Options baking;
+        baking.model = g_directory / L"text_encoder" / L"llm2vec.onnx";
+        baking.tokenizer = g_directory / L"text_encoder" / L"tokenizer.bin";
+        baking.library = options.library;
+        baking.cpuThreads = g_settings.bakeThreads;
+        auto* baker = new Baker(baking, &g_bank, log);
+        g_baker = baker;
+        baker->wake();
+    }
 }
 
 void Install() {
@@ -1067,6 +1265,7 @@ struct Gui {
     bool (*sliderFloat)(const char*, float*, float, float, const char*, int) = nullptr;
     bool (*button)(const char*, ImVec2) = nullptr;
     void (*sameLine)(float, float) = nullptr;
+    bool (*inputText)(const char*, char*, size_t, int, void*, void*) = nullptr;  // optional
 } g_gui;
 std::string g_saved;
 
@@ -1107,11 +1306,11 @@ void __stdcall RenderStatus() {
         Line("The model failed to load; all walking is the game's own.");
         Line(worker->loadStatus());
     } else if (!worker->ready()) {
-        Line("Loading the model...");
+        Line("Loading ARDY...");
         Line("Asked for: " + g_device);
     } else {
         Line(worker->usesGpu() ? "GPU (DirectML): " + g_device
-                               : std::string("CPU, ") + std::to_string(g_settings.cpuThreads) + " threads. " +
+                               : std::string("CPU, ") + std::to_string(g_settings.cpuThreads) + " threads (slow: a third of a second a generation). " +
                                      (g_settings.useDirectML ? "DirectML could not start on " + g_device : "UseDirectML=0 in the INI"));
         Line("Runtime: " + worker->loadStatus());
         Line(std::format("Model: {:.1f} ms last run, {:.1f} ms average, {:.0f} ms first run; loaded in {:.1f} s; {} runs, {} failed",
@@ -1137,13 +1336,23 @@ void __stdcall RenderStatus() {
     Line(std::format("Last hand-back to the game: {}", *s.walker.lastRelease() ? s.walker.lastRelease() : "none"));
 
     g_gui.separatorText("Controller");
-    Line(!g_targets.loaded() ? "Steering: the hips only (targets.bin is not installed); the model chooses the body"
-         : !g_settings.clipTargets ? "Steering: the hips only (target poses are off in the settings)"
-         : std::format("Steering: by the demo's target poses{}", s.crouchClips ? ", crouched" : ""));
+    Line(std::format("Sentence: {} - \"{}\"", kindInfo(w.kind).label, g_bank.text(w.kind)));
+    {
+        const auto state = g_bank.state(w.kind);
+        Line(state == PromptBank::State::Ready      ? "Its embedding is baked."
+             : state == PromptBank::State::Missing ? "No embedding for it or anything like it: generated without a sentence."
+             : state == PromptBank::State::Waiting ? "Waiting to be baked; generated under the sentence before it until then."
+                                                   : "Not baked: generated under the nearest sentence that is (walking's or standing's).");
+        auto* baker = g_baker.load();
+        Line(!g_settings.bakePrompts ? "Baking in game: off (BakePrompts=0)"
+             : !baker                ? "Baking in game: not started"
+                                     : std::format("Baking in game (CPU, {} threads): {}; {} baked this session, the last in {:.1f} s; {} waiting",
+                                                   g_settings.bakeThreads, baker->status(), baker->baked(), baker->lastSeconds(), g_bank.pendingCount()));
+    }
     Line(std::format("Input: strafe {:+.2f}, forward {:+.2f}; speed asked {:.2f} m/s, generated {:.2f} m/s", s.move.x, s.move.z,
                      w.asked, w.generated));
-    Line(std::format("Clip: {} tokens, {} frames, {:.2f} s left; requested {:.0f} ms ahead; model answers in {:.0f} ms",
-                     w.tokens, w.frames, w.remaining, w.lead * 1000, w.latency * 1000));
+    Line(std::format("Generation: {} frames taken, {} values fixed, {:.2f} s left; requested {:.0f} ms ahead; model answers in {:.0f} ms",
+                     w.frames, w.constraints, w.remaining, w.lead * 1000, w.latency * 1000));
     Line(std::format("Generations {} ({} unusable, {} late); takeovers {}, hand-backs {}; frames written {}", w.generations,
                      w.rejected, w.late, w.takeovers, s.releases, s.written));
     Line(std::format("Turning {:+.0f} degrees/s", w.turnRate * 180 / kPi));
@@ -1155,6 +1364,7 @@ void __stdcall RenderStatus() {
     Line(std::format("Style {:.2f}: pelvis drop {:+.1f} degrees, turn {:+.1f} degrees, ankles {:.0f} cm apart; knees {:.0f}..{:.0f} degrees",
                      g_settings.style.amount, s.stylist.lastDrop(), s.stylist.lastTurn(), s.stylist.ankleGap() * 100, s.kneeLow,
                      s.kneeHigh));
+    Line(std::format("Moves of other mods: {}; {} recorded and {} generated this session", s.parkourNote, s.movesRecorded, s.movesPlayed));
     Line(std::format("Carriage: leaning {:+.1f} degrees, hips lowered {:.1f} cm, slope along the way {:+.0f}%", s.posture.lastLean(),
                      s.posture.lastLower() * 100, s.posture.slope() * 100));
     const bool rays = g_settings.footRays && GetTickCount64() - s.rayTick < 250;
@@ -1189,22 +1399,22 @@ void __stdcall RenderSettings() {
     g_gui.sliderFloat("Backward speed (m/s)", &s.tuning.backSpeed, 0.3f, 1.6f, "%.2f", 0);
     g_gui.sliderFloat("Sideways speed (m/s)", &s.tuning.strafeSpeed, 0.3f, 1.6f, "%.2f", 0);
     g_gui.sliderFloat("Running speed (m/s; hotkey and always triggers)", &s.runSpeed, 2.2f, 4.2f, "%.2f", 0);
-    g_gui.sliderFloat("Speeding up (half-life, s; demo 0.6)", &s.tuning.accelHalflife, 0.05f, 1.5f, "%.2f", 0);
-    g_gui.sliderFloat("Slowing down (half-life, s; demo 0.4)", &s.tuning.decelHalflife, 0.05f, 1.5f, "%.2f", 0);
-    g_gui.sliderFloat("Turning the way of travel (half-life, s; demo 0.2)", &s.tuning.turnHalflife, 0.05f, 1.0f, "%.2f", 0);
+    g_gui.sliderFloat("Speeding up (half-life, s)", &s.tuning.accelHalflife, 0.05f, 1.5f, "%.2f", 0);
+    g_gui.sliderFloat("Slowing down (half-life, s)", &s.tuning.decelHalflife, 0.05f, 1.5f, "%.2f", 0);
+    g_gui.sliderFloat("Turning the way of travel (half-life, s)", &s.tuning.turnHalflife, 0.05f, 1.0f, "%.2f", 0);
 
     g_gui.separatorText("Generation");
-    g_gui.sliderFloat("Target set this many seconds of travel ahead (demo 1.0)", &s.tuning.horizon, 0.6f, 1.6f, "%.2f", 0);
-    g_gui.sliderFloat("Target distance scale (demo 0.97)", &s.tuning.pace, 0.7f, 1.3f, "%.2f", 0);
-    g_gui.sliderInt("Next clip takes over this many frames before the end (demo 10)", &s.tuning.earlyFrames, 0, 20, "%d", 0);
-    g_gui.sliderInt("Shortest clip (tokens of 4 frames; demo 8)", &s.tuning.minTokens, 6, 16, "%d", 0);
-    g_gui.sliderInt("Longest clip (tokens; demo 14)", &s.tuning.maxTokens, 6, 16, "%d", 0);
-    if (s.tuning.maxTokens < s.tuning.minTokens) s.tuning.maxTokens = s.tuning.minTokens;
+    g_gui.sliderFloat("How strongly the sentence pulls (ARDY 3.5)", &s.tuning.textGuidance, 0.0f, 8.0f, "%.1f", 0);
+    g_gui.sliderFloat("How strongly the path pulls (ARDY 1.5)", &s.tuning.pathGuidance, 0.0f, 6.0f, "%.1f", 0);
+    g_gui.sliderFloat("How strongly a climb's or a reach's poses pull", &s.tuning.poseGuidance, 0.0f, 6.0f, "%.1f", 0);
+    g_gui.sliderFloat("Generate again with this much left (s, of 2)", &s.tuning.keepAhead, 0.5f, 1.6f, "%.2f", 0);
+    g_gui.sliderFloat("Running sentences from this speed (m/s)", &s.tuning.runAt, 1.5f, 4.0f, "%.1f", 0);
+    Line("The sentences themselves are on the Prompts page.");
 
     g_gui.separatorText("Sneaking, pick-ups, standing");
     g_gui.checkbox("Also while sneaking", &s.sneak);
-    g_gui.checkbox("Steer by the demo's target poses (needs targets.bin)", &s.clipTargets);
-    g_gui.checkbox("Sneak by the demo's crouched poses", &s.sneakClips);
+    g_gui.checkbox("Generate SkyParkour's climbs and vaults through its own poses (each is recorded the first time)", &s.parkourMoves);
+    g_gui.checkbox("Sneaking lowers the hips as well (off: the crouch is the sneak sentences' alone)", &s.sneakLower);
     g_gui.sliderFloat("Sneaking speed (share of walking)", &s.sneakPace, 0.3f, 1.0f, "%.2f", 0);
     g_gui.checkbox("Reach down for things picked up", &s.pickUp);
     g_gui.sliderFloat("Walk-mode trigger: hand back to the game's idle after standing (s, 0 never)", &s.tuning.standSeconds, 0.0f, 30.0f, "%.0f", 0);
@@ -1248,18 +1458,18 @@ void __stdcall RenderSettings() {
         WriteSetting(L"StandSeconds", number(s.tuning.standSeconds, 0));
         WriteSetting(L"RunSpeed", number(s.runSpeed, 2));
         WriteSetting(L"Sneaking", s.sneak ? "1" : "0");
-        WriteSetting(L"ClipTargets", s.clipTargets ? "1" : "0");
-        WriteSetting(L"SneakClips", s.sneakClips ? "1" : "0");
+        WriteSetting(L"ParkourMoves", s.parkourMoves ? "1" : "0");
+        WriteSetting(L"SneakLower", s.sneakLower ? "1" : "0");
         WriteSetting(L"SneakPace", number(s.sneakPace, 2));
         WriteSetting(L"PickUpReach", s.pickUp ? "1" : "0");
         WriteSetting(L"SpeedUpHalflife", number(s.tuning.accelHalflife, 2));
         WriteSetting(L"SlowDownHalflife", number(s.tuning.decelHalflife, 2));
         WriteSetting(L"TurnHalflife", number(s.tuning.turnHalflife, 2));
-        WriteSetting(L"TargetSeconds", number(s.tuning.horizon, 2));
-        WriteSetting(L"TargetPace", number(s.tuning.pace, 2));
-        WriteSetting(L"EarlyFrames", std::to_string(s.tuning.earlyFrames));
-        WriteSetting(L"MinTokens", std::to_string(s.tuning.minTokens));
-        WriteSetting(L"MaxTokens", std::to_string(s.tuning.maxTokens));
+        WriteSetting(L"TextGuidance", number(s.tuning.textGuidance, 1));
+        WriteSetting(L"PathGuidance", number(s.tuning.pathGuidance, 1));
+        WriteSetting(L"PoseGuidance", number(s.tuning.poseGuidance, 1));
+        WriteSetting(L"KeepAhead", number(s.tuning.keepAhead, 2));
+        WriteSetting(L"RunSentenceFrom", number(s.tuning.runAt, 1));
         WriteSetting(L"BackLean", number(s.posture.lean, 1));
         WriteSetting(L"ShoulderTurn", number(s.posture.shoulderTurn, 1));
         WriteSetting(L"ShoulderTilt", number(s.posture.shoulderTilt, 1));
@@ -1290,8 +1500,78 @@ void __stdcall RenderSettings() {
         Line(g_saved);
     }
     g_gui.separatorText("Set in the INI, applied at launch");
-    Line(std::format("UseDirectML={}  Adapter={}  AllowCpuFallback={}  CpuThreads={}  Hotkey={}", s.useDirectML ? 1 : 0, s.adapter,
-                     s.allowCpu ? 1 : 0, s.cpuThreads, s.hotkey));
+    Line(std::format("UseDirectML={}  Adapter={}  AllowCpuFallback={}  CpuThreads={}  BakePrompts={}  BakeThreads={}  Hotkey={}",
+                     s.useDirectML ? 1 : 0, s.adapter, s.allowCpu ? 1 : 0, s.cpuThreads, s.bakePrompts ? 1 : 0, s.bakeThreads, s.hotkey));
+}
+
+// One sentence for every kind of movement. A sentence that is changed is
+// encoded on the CPU, in the background, and used from then on.
+void __stdcall RenderPrompts() {
+    static std::array<std::array<char, 512>, kKinds> edits{};
+    static bool filled = false;
+    static std::string note;
+    auto fill = [&] {
+        for (int k = 0; k < kKinds; ++k) {
+            const std::string text = g_bank.text(static_cast<Kind>(k));
+            std::snprintf(edits[k].data(), edits[k].size(), "%s", text.c_str());
+        }
+        filled = true;
+    };
+    if (!filled) fill();
+    auto* baker = g_baker.load();
+    const bool canBake = baker && baker->available();
+    Line("Every kind of movement is generated under a sentence. Describe a person and what they do,");
+    Line("as in \"a person walks forward with a relaxed, graceful stride\".");
+    Line(!g_settings.bakePrompts ? "Baking in game is off (BakePrompts=0): a changed sentence is used once tools/bake_prompts.py has baked it."
+         : canBake               ? std::format("Text encoder (CPU, {} threads): {}; {} waiting", g_settings.bakeThreads, baker->status(), g_bank.pendingCount())
+         : baker                 ? std::format("Text encoder: {}", baker->status())
+                                 : std::string("Text encoder: starts with the model"));
+    if (!g_gui.inputText) Line("This version of SKSE Menu Framework has no text box: edit [Prompts] in ImmersiveWalk.ini instead.");
+    const char* section = "";
+    for (int k = 0; k < kKinds; ++k) {
+        const Kind kind = static_cast<Kind>(k);
+        const char* now = k >= static_cast<int>(Kind::ParkourFailed) ? "SkyParkour" : k >= static_cast<int>(Kind::PickUp) ? "Picking things up"
+                          : k >= static_cast<int>(Kind::SneakStand) ? "Sneaking" : k >= static_cast<int>(Kind::Run) ? "Running" : "Standing and walking";
+        if (std::strcmp(now, section) != 0) g_gui.separatorText(section = now);
+        const auto state = g_bank.state(kind);
+        const bool changed = g_bank.text(kind) != tidyPrompt(edits[k].data());
+        const char* mark = changed ? "edited" : state == PromptBank::State::Ready ? "baked" : state == PromptBank::State::Waiting ? "waiting to be baked"
+                           : state == PromptBank::State::Fallback ? "not baked: borrows walking's or standing's" : "no embedding";
+        if (g_gui.inputText) g_gui.inputText(std::format("{}##iw{}", kindInfo(kind).label, k).c_str(), edits[k].data(), edits[k].size(), 0, nullptr, nullptr);
+        else Line(std::format("{}: {}", kindInfo(kind).label, edits[k].data()));
+        g_gui.sameLine(0, -1);
+        Line(std::format("[{}]", mark));
+    }
+    g_gui.separatorText("Apply");
+    if (g_gui.button("Use these sentences", {})) {
+        int changed = 0;
+        for (int k = 0; k < kKinds; ++k) {
+            const Kind kind = static_cast<Kind>(k);
+            const std::string text = tidyPrompt(edits[k].data());
+            if (text.empty() || text == g_bank.text(kind)) continue;
+            g_bank.setText(kind, text);
+            ++changed;
+        }
+        if (baker) baker->wake();
+        fill();
+        note = std::format("{} changed; {} to bake{}", changed, g_bank.pendingCount(), canBake ? " (in the background, some seconds each)" : "");
+    }
+    g_gui.sameLine(0, -1);
+    if (g_gui.button("Save to ImmersiveWalk.ini##prompts", {})) {
+        for (int k = 0; k < kKinds; ++k) {
+            const Kind kind = static_cast<Kind>(k);
+            WritePrivateProfileStringW(L"Prompts", Widen(kindInfo(kind).key).c_str(), Widen(g_bank.text(kind)).c_str(), g_ini.c_str());
+        }
+        note = "Saved the sentences in use.";
+    }
+    g_gui.sameLine(0, -1);
+    if (g_gui.button("Back to the mod's own sentences", {})) {
+        for (int k = 0; k < kKinds; ++k) g_bank.setText(static_cast<Kind>(k), kindInfo(static_cast<Kind>(k)).prompt);
+        if (baker) baker->wake();
+        fill();
+        note = "The mod's own sentences are in use.";
+    }
+    if (!note.empty()) Line(note);
 }
 
 void RegisterMenu() {
@@ -1317,9 +1597,11 @@ void RegisterMenu() {
         SKSE::log::info("SKSE Menu Framework lacks a function the menu needs: no in-game menu");
         return;
     }
+    g_gui.inputText = reinterpret_cast<decltype(g_gui.inputText)>(GetProcAddress(framework, "igInputText"));
     g_device = AdapterName(g_settings.adapter);
     g_gui.addSectionItem("Immersive Walk/Status", RenderStatus);
     g_gui.addSectionItem("Immersive Walk/Settings", RenderSettings);
+    g_gui.addSectionItem("Immersive Walk/Prompts", RenderPrompts);
     SKSE::log::info("menu registered with SKSE Menu Framework");
 }
 

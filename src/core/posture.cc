@@ -5,15 +5,17 @@ namespace {
 constexpr float kRadians = kPi / 180.0f;
 
 // Bends the back by `bend` (a rotation vector) in all: a third at each of
-// the two spine joints and the chest. The head keeps `headKeep` of its own
+// the spine joints up to the chest. The head keeps `headKeep` of its own
 // direction and the arms hang rather than follow the chest all the way.
 void bendBack(Pose* pose, Vec3 bend, float headKeep, float armsFollow) {
     auto turn = [&](int joint, float share) { pose->rot[joint] = (fromRotVec(bend * share) * pose->rot[joint]).normalized(); };
-    turn(kSpine1, 0.33f);
-    turn(kSpine2, 0.67f);
+    turn(kSpine1, 0.25f);
+    turn(kSpine2, 0.5f);
+    turn(kSpine3, 0.75f);
     turn(kChest, 1.0f);
-    for (int j = kNeck1; j <= kRightEye; ++j) turn(j, 1.0f - headKeep * (j == kNeck1 ? 0.5f : 1.0f));
-    for (int j = kLeftShoulder; j <= kRightMiddleEnd; ++j) turn(j, armsFollow);
+    turn(kNeck, 1.0f - headKeep * 0.5f);
+    turn(kHead, 1.0f - headKeep);
+    for (int j = kRightShoulder; j <= kLeftThumb; ++j) turn(j, armsFollow);
 }
 }  // namespace
 
@@ -176,7 +178,7 @@ Pose reachPose(const Pose& standing, Vec3 object, int* hand) {
         pose.rot[kHips] = (tip * standing.rot[kHips]).normalized();
         pose.root = hipCentre + tip.rotate(standing.root - hipCentre) - Vec3{0, depth, 0} - forward * (0.12f * depth);
         for (int j : {kLeftLeg, kLeftShin, kRightLeg, kRightShin}) pose.rot[j] = (tip * standing.rot[j]).normalized();
-        // Turned a little toward the hand that reaches, eyes on the thing.
+        // Turned a little toward the hand that reaches.
         const Vec3 bend = left * (lean * kRadians) + Vec3{0, 1, 0} * ((side ? 1.0f : -1.0f) * 0.25f * low);
         bendBack(&pose, bend, 0.45f, 0.5f);
         for (int s = 0; s < 2; ++s) solveLeg(&pose, s, ankles[s]);

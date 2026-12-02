@@ -6,7 +6,7 @@
 // and brings the arms in. It only reads the pose it is given and a little
 // smoothed state, and what it changes is never fed back to the model.
 #pragma once
-#include "iw/soma.h"
+#include "iw/skeleton.h"
 
 namespace iw {
 

@@ -5,7 +5,7 @@
 // Like the styling layer this only reads the pose it is given, and what it
 // changes is never fed back to the model.
 #pragma once
-#include "iw/soma.h"
+#include "iw/skeleton.h"
 
 namespace iw {
 

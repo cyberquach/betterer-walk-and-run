@@ -31,7 +31,7 @@ Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, 
     const Positions before = positionsOf(input);
     const float heading = headingOf(before);
     const Vec3 left{std::cos(heading), 0, -std::sin(heading)};
-    float wanted[2], tilt[2];
+    float wanted[2], tilt[2], weight[2];
     for (int side = 0; side < 2; ++side) {
         const int foot = side ? kRightFoot : kLeftFoot;
         const float ankle = std::clamp(heights.ankle[side] * strength, -kReach, kReach);
@@ -41,14 +41,18 @@ Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, 
         const float length = std::max(sole.length(), 0.05f);
         // A foot on the ground lies along it; one in the air is the model's.
         const float planted = std::clamp(1.0f - (before[foot].y - 0.09f) / 0.12f, 0.0f, 1.0f);
+        weight[side] = planted;
         tilt[side] = std::clamp(std::atan2(toe - ankle, length), -kMaxPitch, kMaxPitch) * planted;
         // Whatever rise under the toe the tilt does not take up lifts the whole
         // foot, so a toe never ends up inside a step.
         wanted[side] = ankle + std::max(0.0f, toe - ankle - length * std::tan(std::max(tilt[side], 0.0f)));
     }
     // The hips go with the lower foot and a little of the way to the higher,
-    // so the lower leg reaches and the higher one bends.
-    const float low = std::min(wanted[0], wanted[1]), high = std::max(wanted[0], wanted[1]);
+    // so the lower leg reaches and the higher one bends. Only a foot on the
+    // ground counts: the ground under one swinging through the air, a
+    // stride behind on a hill, is not ground the leg has to reach.
+    const float held[2] = {wanted[0] * weight[0], wanted[1] * weight[1]};
+    const float low = std::min(held[0], held[1]), high = std::max(held[0], held[1]);
     const float hips = low + 0.3f * (high - low);
     if (!started_) {
         for (int side = 0; side < 2; ++side) {
@@ -60,7 +64,6 @@ Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, 
         hipsRate_ = 0;
         started_ = true;
     }
-    springTo(&hips_, &hipsRate_, hips, 0.12f, dt);
     for (int side = 0; side < 2; ++side) {
         // Smoothed as a height in the world, not against the capsule: the
         // ground under a planted foot stays where it is while the capsule
@@ -70,8 +73,9 @@ Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, 
         springTo(&pitch_[side], &pitchRate_[side], tilt[side], 0.06f, dt);
     }
     // Never higher than both legs can reach down from: a foot that cannot
-    // reach its ground hangs in the air above it.
-    float lift = hips_;
+    // reach its ground hangs in the air above it. A foot in the air has
+    // nothing to reach yet.
+    float limit = 1e9f;
     for (int side = 0; side < 2; ++side) {
         const int thigh = side ? kRightLeg : kLeftLeg;
         const float length = (offsetOf(thigh + 1).length() + offsetOf(thigh + 2).length()) * 0.99f;
@@ -80,8 +84,16 @@ Pose FootGround::apply(const Pose& input, const FootHeights& heights, float dt, 
         across.y = 0;
         const float reach = std::sqrt(std::max(length * length - across.dot(across), 0.0f));
         // The model's own pose is taken as reachable even where it is stretched.
-        lift = std::min(lift, std::max(reach - drop, 0.0f) + (foot_[side] - base));
+        limit = std::min(limit, std::max(reach - drop, 0.0f) + (foot_[side] - base) + (1 - weight[side]) * 0.1f);
     }
+    // Down at once, up slowly: on a hill the feet are a stride apart at
+    // every step and together between them, and hips that followed that, or
+    // were pulled down by the straight back leg at each push-off, would pump
+    // with every step. Held near the low of it, they ride steady with the
+    // knees a little bent, the way a slope is walked.
+    const float aim = std::min(hips, limit);
+    springTo(&hips_, &hipsRate_, aim, aim < hips_ ? 0.12f : 0.7f, dt);
+    const float lift = std::min(hips_, limit);
     hipsApplied_ = lift;
     Pose pose = input;
     pose.root.y += lift;

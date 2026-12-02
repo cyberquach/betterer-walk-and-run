@@ -6,7 +6,11 @@
 
 IW_DEPS points at a directory holding `commonlib/{prebuilt,support,fmt,msvc}`
 and `dml/` (the onnxruntime DirectML and DirectML NuGet packages). The package
-needs the patched model at models/motionbricks_soma.onnx (tools/patch_onnx_dml.py).
+needs NVIDIA's ARDY graphs in models/ (ardy_history.onnx, ardy_step.onnx,
+ardy_decode.onnx, ardy_contract.bin) and the baked sentences in models/prompts.
+The text encoder (models/text_encoder/llm2vec.onnx and its .data, made by
+tools/export_text_encoder.py) is several gigabytes: it is packaged only with
+IW_TEXT_ENCODER=1, and otherwise copied into the mod's folder by hand.
 """
 import concurrent.futures
 import os
@@ -24,11 +28,13 @@ ORT = DEPS / 'dml/microsoft.ml.onnxruntime.directml'
 DML = DEPS / 'dml/microsoft.ai.directml/bin/x64-win/DirectML.dll'
 BUILD = ROOT / 'build/win'
 NAME = 'ImmersiveWalk'
-SOURCES = sorted((ROOT / 'src').rglob('*.cc'))
+# The MotionBricks generator this mod used before ARDY is no longer built.
+RETIRED = {'soma.cc', 'model.cc', 'targets.cc'}
+SOURCES = sorted(p for p in (ROOT / 'src').rglob('*.cc') if p.name not in RETIRED)
 LIBRARIES = ['CommonLibSSE.lib', 'openvr_api.lib', 'spdlog.lib', 'DirectXTK.lib',
              'advapi32.lib', 'bcrypt.lib', 'D3D11.lib', 'd3dcompiler.lib', 'dbghelp.lib',
              'DXGI.lib', 'delayimp.lib', 'ole32.lib', 'version.lib', 'user32.lib', 'shell32.lib', 'uuid.lib']
-MODEL_FILES = ['motionbricks_soma.onnx']
+MODEL_FILES = ['ardy_history.onnx', 'ardy_step.onnx', 'ardy_decode.onnx', 'ardy_contract.bin']
 
 
 def win(path):
@@ -112,12 +118,14 @@ def package():
     shutil.copy2(ROOT / 'dist-files' / (NAME + '.ini'), plugins)
     for name in MODEL_FILES:
         shutil.copy2(ROOT / 'models' / name, assets)
-    # The target poses are baked from NVIDIA's sample clips (tools/make_targets.py),
-    # which are licensed for evaluation only: they go into a build for your own
-    # use and are left out of one made with IW_PUBLIC=1.
-    targets = ROOT / 'models' / 'targets.bin'
-    if targets.exists() and not os.environ.get('IW_PUBLIC'):
-        shutil.copy2(targets, assets)
+    # The sentences baked beforehand, and the tokeniser the in-game baker reads.
+    shutil.copytree(ROOT / 'models/prompts', assets / 'prompts')
+    encoder = assets / 'text_encoder'
+    encoder.mkdir()
+    shutil.copy2(ROOT / 'models/text_encoder/tokenizer.bin', encoder)
+    if os.environ.get('IW_TEXT_ENCODER'):
+        for name in ('llm2vec.onnx', 'llm2vec.onnx.data'):
+            shutil.copy2(ROOT / 'models/text_encoder' / name, encoder)
     shutil.copytree(ROOT / 'models/licenses', assets / 'licenses')
     native = ORT / 'runtimes/win-x64/native'
     for dll in (native / 'onnxruntime.dll', native / 'onnxruntime_providers_shared.dll', DML):
@@ -125,13 +133,15 @@ def package():
     (stage / 'README.txt').write_text(
         (ROOT / 'dist-files/README.txt').read_text().replace('@VERSION@', label))
     # A .zip with SKSE/ at its top: Mod Organizer 2 and Vortex install it as it is.
-    out = ROOT / 'dist' / f'{NAME}-{label}.zip'
+    full = '-full' if os.environ.get('IW_TEXT_ENCODER') else ''
+    out = ROOT / 'dist' / f'{NAME}-{label}{full}.zip'
     out.parent.mkdir(exist_ok=True)
     out.unlink(missing_ok=True)
-    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
         for path in sorted(stage.rglob('*')):
             if path.is_file():
-                archive.write(path, path.relative_to(stage).as_posix())
+                stored = path.suffix in ('.data', '.onnx')
+                archive.write(path, path.relative_to(stage).as_posix(), zipfile.ZIP_STORED if stored else None)
     print(out)
 
 

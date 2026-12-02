@@ -6,3 +6,5 @@ models/*.bin
 __pycache__/
 *.pyc
 out/
+models/text_encoder/*.onnx
+models/text_encoder/*.data

@@ -1,14 +1,16 @@
-// Runs the walk controller against the real model, off line: a scripted
+// Runs the walk controller against the real ARDY graphs, off line: a scripted
 // player, a simulated capsule and ground, and the same pose pipeline the
 // plugin runs every frame. Prints what a person would otherwise have to
 // judge by eye, and can dump every frame for tools/view.py.
 //
-//   sim MODEL.onnx LIBONNXRUNTIME [--script tour|forward|forwardrun|steer|run|reach|sneak]
-//       [--ground flat|ramp|stairs] [--latency S] [--fps N] [--style A] [--run-speed V]
-//       [--always] [--crouch] [--hunched] [--threads N] [--dump FILE] [--check IN OUT]
+//   sim MODELS_DIR LIBONNXRUNTIME [--prompts DIR] [--script tour|forward|forwardrun|steer|run|reach|sneak]
+//       [--ground flat|ramp|stairs] [--latency S|real] [--fps N] [--style A] [--run-speed V]
+//       [--always] [--crouch] [--hunched] [--threads N] [--dump FILE] [--move FILE SECONDS] [--move-kind LEDGE]
+//       [--make-move FILE] [--stand FILE] [--prompt KIND "sentence"] [--guidance TEXT PATH POSE]
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -54,120 +56,171 @@ const std::vector<Segment> kSteer = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0
 
 float terrain(const std::string& kind, Vec2 at) {
     if (kind == "ramp") return at.z > 2 ? 0.25f * (at.z - 2) : 0;  // 25% grade from two metres on
+    // "grade8", "grade-12": that many percent from two metres on.
+    if (kind.rfind("grade", 0) == 0) return at.z > 2 ? std::strtof(kind.c_str() + 5, nullptr) * 0.01f * (at.z - 2) : 0;
     if (kind == "stairs") return at.z > 2 ? 0.17f * std::floor((at.z - 2) / 0.30f + 1) : 0;  // 17 cm risers, 30 cm treads
     return 0;
 }
 
 struct Pending {
     Request request;
-    std::vector<float> motions;
-    int tokens = 0;
+    std::vector<float> features;
     double due = 0;
     bool ok = false;
 };
+
+// What the plugin's worker does with a request.
+bool generate(ArdyRuntime& runtime, const PromptBank& bank, const Request& request, std::vector<float>* features) {
+    static std::mt19937 random{12345};
+    std::normal_distribution<float> normal;
+    ArdyInput input;
+    input.history = request.history;
+    input.heading = request.heading;
+    input.constraints = request.constraints.mask;
+    input.observed = request.constraints.observed;
+    input.textGuidance = request.textGuidance;
+    input.constraintGuidance = request.constraintGuidance;
+    input.text.assign(kTextWidth, 0.0f);
+    if (!bank.embedding(request.kind, input.text.data())) input.textGuidance = 0;
+    else if ((request.move || request.reach || request.rise) && bank.state(request.kind) != PromptBank::State::Ready) input.textGuidance = 0;
+    input.noise.resize(kNoiseValues);
+    for (float& value : input.noise) value = normal(random);
+    return runtime.generate(input, features);
+}
+
+// A stand-in for a recorded climb: up onto something `height` high and a
+// metre on, over a second and a half.
+Move madeMove(float height) {
+    Move move;
+    const int frames = 31;
+    for (int f = 0; f < frames; ++f) {
+        const float t = static_cast<float>(f) / (frames - 1), eased = smoothstep(t);
+        Pose pose = standPose();
+        pose.root.z = eased * 1.0f;
+        pose.root.y += std::sin(t * kPi) * 0.15f * height;
+        move.poses.push_back(pose);
+        move.capsule.push_back({0, eased * 1.0f});
+        move.yaw.push_back(0);
+    }
+    return move;
+}
 
 void writePose(std::ofstream& out, const Pose& pose) {
     const Positions p = positionsOf(pose);
     out.write(reinterpret_cast<const char*>(p.data()), sizeof(Vec3) * kJoints);
 }
 
-int check(Runtime& runtime, const char* in, const char* outPath) {
-    // Eight poses in (hip position, then 30 rotations w x y z); the tensors,
-    // the token count and the decoded clip out, for tools/check_core.py.
-    std::ifstream file(in, std::ios::binary);
-    std::array<Pose, 8> poses;
-    for (Pose& pose : poses) {
-        float v[3 + kJoints * 4];
-        file.read(reinterpret_cast<char*>(v), sizeof(v));
-        pose.root = {v[0], v[1], v[2]};
-        for (int j = 0; j < kJoints; ++j) pose.rot[j] = {v[3 + j * 4], v[4 + j * 4], v[5 + j * 4], v[6 + j * 4]};
-    }
-    if (!file) return std::printf("cannot read %s\n", in), 1;
-    Tensors tensors;
-    Alignment alignment;
-    encode(poses.data(), poses.data() + 4, 4, false, 8, 14, &tensors, &alignment);
-    std::vector<float> motions;
-    int tokens = 0;
-    if (!runtime.generate(tensors, &motions, &tokens)) return std::printf("%s\n", runtime.status().c_str()), 1;
-    std::vector<Pose> clip;
-    std::vector<Contacts> contacts;
-    if (!decode(motions.data(), tokens, alignment, &clip, &contacts)) return std::printf("decode failed\n"), 1;
-    correctEndpoints(&clip, poses[3], nullptr);
-    std::ofstream out(outPath, std::ios::binary);
-    auto put = [&](const void* data, size_t bytes) { out.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes)); };
-    put(tensors.globalRoot.data(), sizeof(tensors.globalRoot));
-    put(tensors.localRoot.data(), sizeof(tensors.localRoot));
-    put(tensors.poses.data(), sizeof(tensors.poses));
-    put(tensors.hasGlobalRoot.data(), sizeof(tensors.hasGlobalRoot));
-    put(tensors.hasLocalRoot.data(), sizeof(tensors.hasLocalRoot));
-    put(tensors.hasPoses.data(), sizeof(tensors.hasPoses));
-    put(tensors.allowedTokens.data(), sizeof(tensors.allowedTokens));
-    const std::int32_t count[2] = {tokens, static_cast<std::int32_t>(clip.size())};
-    put(count, sizeof(count));
-    for (const Pose& pose : clip) {
-        put(&pose.root, sizeof(Vec3));
-        put(pose.rot.data(), sizeof(Quat) * kJoints);
-    }
-    return 0;
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 3) return std::printf("usage: sim MODEL.onnx LIBONNXRUNTIME [options]\n"), 2;
-    float latency = 0.02f, styleAmount = 0.0f, fps = 60, runSpeed = 4.2f;
-    bool crouch = false, hunched = false, always = false, crouchClips = false;
+    if (argc < 3) return std::printf("usage: sim MODELS_DIR LIBONNXRUNTIME [options]\n"), 2;
+    bool realLatency = false;
+    std::string promptDir = "models/prompts", standOut, makeMove;
+    int moveLedge = 6;
+    std::vector<std::pair<std::string, std::string>> sentences;
+    float latency = 0.3f, styleAmount = 0.0f, fps = 60, runSpeed = 4.2f;
+    bool crouch = false, hunched = false, always = false;
     Tuning walker0;
     PostureTuning carriage;
-    std::string ground = "flat", script = "tour", dump, targetFile;
+    std::string ground = "flat", script = "tour", dump;
     float walkSpeed = 0;
-    const char *checkIn = nullptr, *checkOut = nullptr;
+    std::string moveFile;
+    float moveAt = 0, moveScale = 1;  // the capsule travels this share of what the record has
     int threads = 4;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&] { return i + 1 < argc ? argv[++i] : ""; };
-        if (a == "--latency") latency = std::stof(next());
+        if (a == "--latency") { const std::string v = next(); if (v == "real") realLatency = true; else latency = std::stof(v); }
+        else if (a == "--prompts") promptDir = next();
+        else if (a == "--stand") standOut = next();
+        else if (a == "--make-move") makeMove = next();
+        else if (a == "--move-kind") moveLedge = std::stoi(next());
+        else if (a == "--prompt") { const std::string k = next(); sentences.push_back({k, next()}); }
+        else if (a == "--guidance") { walker0.textGuidance = std::stof(next()); walker0.pathGuidance = std::stof(next()); walker0.poseGuidance = std::stof(next()); }
+        else if (a == "--ahead") walker0.keepAhead = std::stof(next());
+        else if (a == "--waypoints") walker0.waypointFrames = std::stoi(next());
+        else if (a == "--keyframes") walker0.keyframeFrames = std::stoi(next());
         else if (a == "--style") styleAmount = std::stof(next());
         else if (a == "--fps") fps = std::stof(next());
         else if (a == "--run-speed") runSpeed = std::stof(next());
         else if (a == "--crouch") crouch = true;
-        else if (a == "--crouch-clips") crouchClips = true;
         else if (a == "--apart") carriage.legsApart = std::stof(next());
         else if (a == "--arms") { carriage.runArms = std::stof(next()); carriage.sneakArms = std::stof(next()); }
         else if (a == "--hunched") hunched = true;
         else if (a == "--always") always = true;
         else if (a == "--accel") { walker0.accelHalflife = std::stof(next()); walker0.decelHalflife = walker0.accelHalflife * 0.67f; }
         else if (a == "--ground") ground = next();
-        else if (a == "--targets") targetFile = next();
-        else if (a == "--horizon") { walker0.walkHorizon = std::stof(next()); walker0.runHorizon = std::stof(next()); }
-        else if (a == "--keys") { walker0.targets.walkAt = std::stof(next()); walker0.targets.jogAt = std::stof(next()); walker0.targets.runAt = std::stof(next()); }
-        else if (a == "--no-end") walker0.endOnTarget = false;
-        else if (a == "--pace") { walker0.walkPace = std::stof(next()); walker0.runPace = std::stof(next()); }
-        else if (a == "--tokens") { walker0.minTokens = std::stoi(next()); walker0.maxTokens = std::stoi(next()); }
-        else if (a == "--early") walker0.earlyFrames = std::stoi(next());
-        else if (a == "--straighten") walker0.straighten = true;
+        else if (a == "--move") { moveFile = next(); moveAt = std::stof(next()); }
+        else if (a == "--move-scale") moveScale = std::stof(next());
         else if (a == "--walk-speed") walkSpeed = std::stof(next());
         else if (a == "--script") script = next();
         else if (a == "--dump") dump = next();
         else if (a == "--threads") threads = std::stoi(next());
-        else if (a == "--check") { checkIn = next(); checkOut = next(); }
         else return std::printf("unknown option %s\n", a.c_str()), 2;
     }
-    Runtime runtime;
+    if (!makeMove.empty()) return madeMove(1.0f).save(makeMove) ? 0 : (std::printf("cannot write %s\n", makeMove.c_str()), 1);
+    ArdyRuntime runtime;
     if (!runtime.load(argv[1], argv[2], false, 0, false, threads)) return std::printf("%s\n", runtime.status().c_str()), 1;
-    if (checkIn) return check(runtime, checkIn, checkOut);
+    PromptBank bank;
+    bank.setDirectories(promptDir, {});
+    for (const auto& [key, sentence] : sentences) {
+        bool found = false;
+        for (int k = 0; k < kKinds; ++k)
+            if (key == kindInfo(static_cast<Kind>(k)).key) bank.setText(static_cast<Kind>(k), sentence), found = true;
+        if (!found) return std::printf("no kind of movement is called %s\n", key.c_str()), 2;
+    }
+    int ready = 0;
+    for (int k = 0; k < kKinds; ++k) ready += bank.state(static_cast<Kind>(k)) == PromptBank::State::Ready;
+    std::printf("sentences: %d of %d have their own embedding\n", ready, kKinds);
+    if (!standOut.empty()) {
+        // The pose the model settles into, asked to stand: generated on from
+        // the stand a few times over, and the last frame kept.
+        std::array<Pose, kHistory> history;
+        history.fill(standPose());
+        std::vector<float> features;
+        for (int round = 0; round < 4; ++round) {
+            Request request;
+            request.history.resize(static_cast<size_t>(kHistory) * kFeatures);
+            const Vec3 origin{history.back().root.x, 0, history.back().root.z};
+            encodeHistory(history.data(), origin, request.history.data(), &request.heading);
+            request.constraints.clear(origin);
+            for (int f = 9; f < kGenerated; f += 10) request.constraints.path(f, {origin.x, origin.z}, 0);
+            request.kind = Kind::Stand;
+            request.textGuidance = 3.5f;
+            request.constraintGuidance = 1.5f;
+            if (!generate(runtime, bank, request, &features)) return std::printf("%s\n", runtime.status().c_str()), 1;
+            for (int f = 0; f < kHistory; ++f) {
+                Frame frame;
+                if (!decodeFrame(features.data() + static_cast<size_t>(kHistory + f) * kFeatures, origin, &frame)) return std::printf("undecodable\n"), 1;
+                history[f] = frame.pose;
+            }
+        }
+        const Pose stand = placed(history.back(), -headingOf(history.back()), {});
+        std::ofstream file(standOut);
+        file << "{\"root\": [0, " << stand.root.y << ", 0], \"rot\": [";
+        for (int j = 0; j < kJoints; ++j) file << (j ? ", " : "") << "[" << stand.rot[j].w << ", " << stand.rot[j].x << ", " << stand.rot[j].y << ", " << stand.rot[j].z << "]";
+        file << "]}\n";
+        return std::printf("standing pose written to %s (hips %.3f m up)\n", standOut.c_str(), stand.root.y), 0;
+    }
 
     const std::vector<Segment>& segments = script == "forward" ? kForward : script == "steer" ? kSteer : script == "run" ? kRun : script == "reach" ? kReach : script == "forwardrun" ? kForwardRun : script == "sneak" ? kSneak : kTour;
     Walker walker;
     walker.tuning = walker0;
-    TargetBank bank;
-    if (!targetFile.empty()) {
-        std::string why;
-        if (!bank.load(targetFile, &why)) return std::printf("%s: %s\n", targetFile.c_str(), why.c_str()), 1;
-        walker.bank = &bank;
-    }
     Stylist stylist;
     FootGround feet;
+    // A recorded move played at a set moment, as the plugin plays a climb.
+    Move move;
+    if (!moveFile.empty()) {
+        std::string error;
+        if (!move.load(moveFile, &error)) return std::printf("%s: %s\n", moveFile.c_str(), error.c_str()), 1;
+    }
+    bool movePlayed = false, wasMoving = false;
+    double moveBegan = 0;
+    float moveError = 0, moveWorst = 0, moveEnd = -1, moveHigh = 0;
+    int moveFrames = 0;
+    float moveFacing = 0;
+    Vec2 moveFrom;
+    float hipOffLow = 1e9f, hipOffHigh = -1e9f;  // how far the ground moved the hips
     Posture posture;
     const Tuning walking;
     float handMiss = -1, reachLow = 9, reachSlide = 0;
@@ -211,7 +264,7 @@ int main(int argc, char** argv) {
             const bool running = std::strncmp(segment.name, "run", 3) == 0;
             const bool sneaking = std::strncmp(segment.name, "sneak", 5) == 0;
             input.always = always;
-            input.crouched = crouchClips && sneaking;
+            input.crouched = sneaking && !crouch;
             const float pace = slopePace(posture.slope(), carriage.slope);
             walker.tuning.forwardSpeed = (running ? runSpeed : walkSpeed > 0 ? walkSpeed : walking.forwardSpeed) * pace;
             walker.tuning.backSpeed = (running ? runSpeed * 0.6f : walking.backSpeed) * pace;
@@ -232,9 +285,16 @@ int main(int argc, char** argv) {
             // Deliveries the "worker" has finished by now.
             for (size_t i = 0; i < flights.size();) {
                 if (flights[i].due > now) { ++i; continue; }
-                if (flights[i].ok) walker.deliver(flights[i].request, flights[i].motions.data(), flights[i].tokens, now);
+                if (flights[i].ok) walker.deliver(flights[i].request, flights[i].features.data(), now);
                 else walker.failed(flights[i].request, now);
                 flights.erase(flights.begin() + static_cast<std::ptrdiff_t>(i));
+            }
+            if (move.usable() && !movePlayed && now >= moveAt && walker.owning()) {
+                walker.play(move, parkourKind(moveLedge), now, capsule, facing);
+                movePlayed = true;
+                moveBegan = now;
+                moveFacing = facing;
+                moveFrom = capsule;
             }
             walker.update(now);
             Request request;
@@ -242,10 +302,11 @@ int main(int argc, char** argv) {
                 Pending flight;
                 flight.request = request;
                 const auto start = std::chrono::steady_clock::now();
-                flight.ok = runtime.generate(request.tensors, &flight.motions, &flight.tokens);
-                modelMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                flight.ok = generate(runtime, bank, request, &flight.features);
+                const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                modelMs += took;
                 ++runs;
-                flight.due = now + latency;
+                flight.due = now + (realLatency ? took / 1000 : latency);
                 flights.push_back(std::move(flight));
             }
             if (!walker.owning()) {
@@ -261,7 +322,31 @@ int main(int argc, char** argv) {
             }
             Pose shown = walker.owning() ? walker.sample(now) : placed(standPose(), facing, capsule);
             const Pose raw = shown;
-            if (walker.owning()) {
+            const bool inMove = walker.owning() && movePlayed && now - moveBegan <= move.seconds();
+            if (inMove) {
+                // The other mod moves the capsule; the body is shown as generated.
+                const double at = now - moveBegan;
+                const Vec2 there = move.capsuleAt(at);
+                const Vec3 gone = Quat::rotY(moveFacing).rotate({there.x, 0, there.z});
+                // Off the record by a little, as the game's capsule would be.
+                capsule = moveFrom + Vec2{gone.x, gone.z} * moveScale;
+                walker.followMove(now, capsule, moveFacing);
+                shown = walker.sample(now);
+                Pose record = move.pose(at);
+                record.root.x -= there.x;
+                record.root.z -= there.z;
+                const Positions is = positionsOf(shown), was = positionsOf(turned(record, moveFacing, capsule));
+                float worst = 0;
+                for (int j = 0; j < kJoints; ++j) worst = std::max(worst, (is[j] - was[j]).length());
+                moveError += worst;
+                moveWorst = std::max(moveWorst, worst);
+                moveHigh = std::max(moveHigh, shown.root.y);
+                ++moveFrames;
+                if (at <= move.seconds()) moveEnd = worst;
+                stylist.reset();
+                feet.reset();
+                posture.reset();
+            } else if (walker.owning()) {
                 // The capsule follows the generated hips, as the plugin steers it.
                 const Vec2 drive = walker.velocity(now) + (shown.rootXZ() - capsule) * 4.0f;
                 capsule = capsule + drive * dt;
@@ -271,8 +356,8 @@ int main(int argc, char** argv) {
                 shown = stylist.apply(shown, walker.velocity(now), dt, style);
                 PostureInput carry;
                 carry.velocity = walker.velocity(now);
-                carry.crouch = (crouch || sneaking) && !crouchClips;
-                carry.crouched = crouchClips && sneaking;
+                carry.crouch = crouch && sneaking;
+                carry.crouched = sneaking && !crouch;
                 if (carry.velocity.length() > 0.05f) {
                     const Vec2 way = carry.velocity.normalized();
                     carry.slope = (terrain(ground == "stairs" ? "flat" : ground, capsule + way * 0.5f) - terrain(ground == "stairs" ? "flat" : ground, capsule - way * 0.5f)) * std::min(carry.velocity.length() / 0.5f, 1.0f);
@@ -292,6 +377,10 @@ int main(int argc, char** argv) {
                     heights.toe[side] = terrain(ground, points.toe[side]) - capsuleHeight;
                 }
                 shown = feet.apply(shown, heights, dt, 1.0f, capsuleHeight);
+                if (f >= frames / 2 && walker.owning() && walker.velocity(now).length() > 0.8f && capsule.z > 4) {
+                    hipOffLow = std::min(hipOffLow, feet.hipOffset());
+                    hipOffHigh = std::max(hipOffHigh, feet.hipOffset());
+                }
                 if (walker.reached(now) && handMiss < 0) {
                     // The moment the thing would be picked up.
                     const Positions at = positionsOf(shown);
@@ -366,6 +455,12 @@ int main(int argc, char** argv) {
     if (handMiss >= 0) std::printf("\nreach: hand arrived %.3f m from the object; hips came down to %.2f m\n", handMiss, reachLow);
     (void)reachSlide;
     const auto& s = walker.stats();
+    if (movePlayed)
+        std::printf("\nmove: %d frames generated; furthest joint from the record %.2f m on average, %.2f m at worst, %.2f m at its end; hips up to %.2f m%s",
+                    moveFrames, moveFrames ? moveError / static_cast<float>(moveFrames) : 0.0f, moveWorst, moveEnd, moveHigh,
+                    walker.owning() ? "" : "; THE BODY WAS LOST");
+    (void)wasMoving;
+    if (hipOffHigh >= hipOffLow) std::printf("\nground moved the hips %+.3f..%+.3f m", hipOffLow, hipOffHigh);
     std::printf("\ngenerations %llu, rejected %llu, late %llu, takeovers %llu; model %.0f ms per run on %d CPU threads; "
                 "simulated delay %.0f ms, lead %.0f ms\n",
                 static_cast<unsigned long long>(s.generations), static_cast<unsigned long long>(s.rejected),

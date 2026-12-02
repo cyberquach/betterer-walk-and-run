@@ -1,4 +1,4 @@
-// Small fixed-size math used by the core. Model space is the SOMA model's: metres,
+// Small fixed-size math used by the core. Model space is ARDY's: metres,
 // Y up, +Z forward at heading 0, +X to the character's left.
 #pragma once
 #include <algorithm>

@@ -7,15 +7,15 @@ constexpr Quat kBasis{0, 0, 0.70710678f, 0.70710678f};
 Quat basis(Quat q) { return kBasis * q * kBasis.conj(); }
 Quat unbasis(Quat q) { return kBasis.conj() * q * kBasis; }
 
+// The model has four spine joints below the neck to Skyrim's three: its
+// third goes unmapped and is carried by the second.
 constexpr const char* kBones[kJoints] = {
-    "NPC Pelvis [Pelv]",     "NPC Spine [Spn0]",      "NPC Spine1 [Spn1]",    "NPC Spine2 [Spn2]",
-    "NPC Neck [Neck]",       "",                      "NPC Head [Head]",      "",
-    "",                      "",                      "NPC L Clavicle [LClv]", "NPC L UpperArm [LUar]",
-    "NPC L Forearm [LLar]",  "NPC L Hand [LHnd]",     "",                     "",
-    "NPC R Clavicle [RClv]", "NPC R UpperArm [RUar]", "NPC R Forearm [RLar]", "NPC R Hand [RHnd]",
-    "",                      "",                      "NPC L Thigh [LThg]",   "NPC L Calf [LClf]",
-    "NPC L Foot [Lft ]",     "NPC L Toe0 [LToe]",     "NPC R Thigh [RThg]",   "NPC R Calf [RClf]",
-    "NPC R Foot [Rft ]",     "NPC R Toe0 [RToe]"};
+    "NPC Pelvis [Pelv]",     "NPC Spine [Spn0]",      "NPC Spine1 [Spn1]",    "",
+    "NPC Spine2 [Spn2]",     "NPC Neck [Neck]",       "NPC Head [Head]",
+    "NPC R Clavicle [RClv]", "NPC R UpperArm [RUar]", "NPC R Forearm [RLar]", "NPC R Hand [RHnd]", "", "",
+    "NPC L Clavicle [LClv]", "NPC L UpperArm [LUar]", "NPC L Forearm [LLar]", "NPC L Hand [LHnd]", "", "",
+    "NPC R Thigh [RThg]",    "NPC R Calf [RClf]",     "NPC R Foot [Rft ]",    "NPC R Toe0 [RToe]",
+    "NPC L Thigh [LThg]",    "NPC L Calf [LClf]",     "NPC L Foot [Lft ]",    "NPC L Toe0 [LToe]"};
 
 bool clavicle(int joint) { return joint == kLeftShoulder || joint == kRightShoulder; }
 // The pose the calibration is made in: the model's generated stand.
@@ -99,6 +99,8 @@ bool configureRig(const std::string_view* names, const int* parents, const Xform
     }
     for (int bone : rig->bones)
         for (int b = bone; b >= 0; b = rig->parents[b]) rig->required[b] = true;
+    rig->restPos.resize(count);
+    for (int b = 0; b < count; ++b) rig->restPos[b] = restLocal[b].pos;
     rig->restGlobal.resize(count);
     if (!globals(*rig, restLocal, rig->restGlobal.data())) return false;
     const auto& restG = rig->restGlobal;
@@ -191,7 +193,10 @@ bool toModel(const Rig& rig, const Xform* local, Pose* pose) {
 
 bool fromModel(const Rig& rig, const Pose& pose, Xform* local) {
     std::array<Xform, kMaxBones> current;
-    if (!rig.ok || !finite(pose) || !globals(rig, local, current.data())) return false;
+    if (!rig.ok || !finite(pose)) return false;
+    for (int b = 0; b < rig.count; ++b)
+        if (rig.held(b)) local[b].pos = rig.restPos[b];
+    if (!globals(rig, local, current.data())) return false;
     const Pose& stand = standPose();
     const Positions positions = positionsOf(pose);
     for (int b = 0; b < rig.count; ++b) {

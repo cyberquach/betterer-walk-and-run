@@ -3,7 +3,7 @@
 #pragma once
 #include <deque>
 
-#include "iw/soma.h"
+#include "iw/skeleton.h"
 
 namespace iw {
 

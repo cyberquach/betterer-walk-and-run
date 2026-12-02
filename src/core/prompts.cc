@@ -1,0 +1,324 @@
+#include "iw/prompts.h"
+
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <unordered_map>
+
+namespace iw {
+namespace {
+// The model was trained on descriptions that begin "A person" and say one
+// or two things at a middling level of detail.
+constexpr KindInfo kInfo[kKinds] = {
+    {"Stand", "Standing", "A person comes to a natural stop and stands comfortably, breathing softly and subtly shifting their weight."},
+    {"Turn", "Turning on the spot", "A person turns in place with small balanced steps, shifting weight between their feet, then stands comfortably."},
+    {"Walk", "Walking forward", "A person walks forward with a graceful feminine gait, light steps and gentle hip sway."},
+    {"WalkBack", "Walking backward", "A person walks backward carefully with small steps."},
+    {"WalkLeft", "Stepping left", "A person steps sideways to their left while facing forward."},
+    {"WalkRight", "Stepping right", "A person steps sideways to their right while facing forward."},
+    {"Run", "Running forward", "A person jogs forward at a steady pace with relaxed arms."},
+    {"RunBack", "Running backward", "A person moves backward quickly with short, light steps."},
+    {"RunLeft", "Running left", "A person shuffles quickly sideways to their left while facing forward."},
+    {"RunRight", "Running right", "A person shuffles quickly sideways to their right while facing forward."},
+    {"SneakStand", "Sneaking: still", "A person crouches low and still with their knees bent, watching ahead."},
+    {"SneakTurn", "Sneaking: turning", "A person crouched low turns on the spot with small quiet steps."},
+    {"Sneak", "Sneaking forward", "A person sneaks forward in a low crouch with slow, careful, quiet steps."},
+    {"SneakBack", "Sneaking backward", "A person in a low crouch creeps backward with slow, careful steps."},
+    {"SneakLeft", "Sneaking left", "A person in a low crouch creeps sideways to their left with careful steps."},
+    {"SneakRight", "Sneaking right", "A person in a low crouch creeps sideways to their right with careful steps."},
+    {"SneakRun", "Sneaking fast", "A person hurries forward in a low crouch with quick, quiet steps."},
+    {"PickUp", "Picking something up", "A person bends down and reaches with one hand to pick something up."},
+    {"Rise", "Standing back up", "A person straightens up from bending down and stands relaxed."},
+    {"ParkourFailed", "SkyParkour: failed climb", "A person jumps up to grab a high ledge, fails to pull themselves up and drops back down."},
+    {"ParkourGrab", "SkyParkour: ledge grab", "A person catches a ledge with both hands in mid-air and pulls themselves up onto it."},
+    {"ParkourVault", "SkyParkour: vault", "A person vaults over a waist-high obstacle, placing one hand on it and swinging their legs over."},
+    {"ParkourStepLow", "SkyParkour: low step", "A person steps up onto a low step and keeps going."},
+    {"ParkourStepHigh", "SkyParkour: high step", "A person takes a big step up onto a knee-high platform."},
+    {"ParkourLow", "SkyParkour: low climb", "A person puts their hands on a waist-high ledge and climbs up onto it."},
+    {"ParkourMedium", "SkyParkour: medium climb", "A person grabs a chest-high ledge with both hands and climbs up onto it."},
+    {"ParkourHigh", "SkyParkour: high climb", "A person reaches up, grabs a ledge at head height and pulls themselves up onto it."},
+    {"ParkourHighest", "SkyParkour: highest climb", "A person jumps up, grabs a ledge high above their head and pulls themselves up onto it."},
+    {"ParkourOther", "SkyParkour: anything else", "A person climbs over an obstacle using their hands and feet."},
+};
+
+std::uint32_t rotr(std::uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+}  // namespace
+
+const KindInfo& kindInfo(Kind kind) { return kInfo[std::clamp(static_cast<int>(kind), 0, kKinds - 1)]; }
+
+Kind parkourKind(int ledge) {
+    // SkyParkour's ParkourType: 0 failed, 1 grab, 2 vault, 3 and 4 steps, 5 to 8 climbs by height.
+    if (ledge < 0 || ledge > 8) return Kind::ParkourOther;
+    return static_cast<Kind>(static_cast<int>(Kind::ParkourFailed) + ledge);
+}
+
+std::string sha256(const std::string& text) {
+    static constexpr std::uint32_t k[64] = {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
+        0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
+        0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
+        0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
+        0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+    std::uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    std::string data = text;
+    const std::uint64_t bits = static_cast<std::uint64_t>(text.size()) * 8;
+    data.push_back(static_cast<char>(0x80));
+    while (data.size() % 64 != 56) data.push_back(0);
+    for (int i = 7; i >= 0; --i) data.push_back(static_cast<char>(bits >> (i * 8)));
+    for (size_t block = 0; block < data.size(); block += 64) {
+        std::uint32_t w[64];
+        for (int i = 0; i < 16; ++i) {
+            const auto* p = reinterpret_cast<const unsigned char*>(data.data()) + block + i * 4;
+            w[i] = static_cast<std::uint32_t>(p[0]) << 24 | static_cast<std::uint32_t>(p[1]) << 16 | static_cast<std::uint32_t>(p[2]) << 8 | p[3];
+        }
+        for (int i = 16; i < 64; ++i) {
+            const std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const std::uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        std::uint32_t v[8];
+        std::memcpy(v, h, sizeof v);
+        for (int i = 0; i < 64; ++i) {
+            const std::uint32_t s1 = rotr(v[4], 6) ^ rotr(v[4], 11) ^ rotr(v[4], 25);
+            const std::uint32_t t1 = v[7] + s1 + ((v[4] & v[5]) ^ (~v[4] & v[6])) + k[i] + w[i];
+            const std::uint32_t s0 = rotr(v[0], 2) ^ rotr(v[0], 13) ^ rotr(v[0], 22);
+            const std::uint32_t t2 = s0 + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
+            v[7] = v[6], v[6] = v[5], v[5] = v[4], v[4] = v[3] + t1, v[3] = v[2], v[2] = v[1], v[1] = v[0], v[0] = t1 + t2;
+        }
+        for (int i = 0; i < 8; ++i) h[i] += v[i];
+    }
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string out;
+    for (std::uint32_t word : h)
+        for (int i = 28; i >= 0; i -= 4) out.push_back(digits[(word >> i) & 15]);
+    return out;
+}
+
+std::string tidyPrompt(const std::string& text) {
+    std::string out;
+    for (char c : text) {
+        const bool space = c == ' ' || c == '\t' || c == '\r' || c == '\n';
+        if (space && (out.empty() || out.back() == ' ')) continue;
+        out.push_back(space ? ' ' : c);
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+PromptBank::PromptBank() {
+    for (int i = 0; i < kKinds; ++i) slots_[i].text = kInfo[i].prompt;
+}
+
+bool PromptBank::read(const std::string& text, std::vector<float>* out) const {
+    const std::string name = sha256(text) + ".bin";
+    for (const auto* directory : {&cache_, &shipped_}) {
+        if (directory->empty()) continue;
+        std::ifstream file(*directory / name, std::ios::binary);
+        if (!file) continue;
+        std::vector<float> values(kTextWidth);
+        file.read(reinterpret_cast<char*>(values.data()), kTextWidth * 4);
+        if (file.gcount() != kTextWidth * 4) continue;
+        bool finite = true;
+        for (float v : values) finite = finite && std::isfinite(v);
+        if (!finite) continue;
+        *out = std::move(values);
+        return true;
+    }
+    return false;
+}
+
+// With mutex_ held.
+void PromptBank::resolve(Slot* slot, Kind kind) {
+    std::vector<float> found;
+    if (read(slot->text, &found)) {
+        slot->embedding = std::move(found);
+        slot->state = State::Ready;
+        return;
+    }
+    // Until the sentence is encoded the kind keeps what it was generated
+    // with; with nothing yet, its starting sentence's embedding.
+    if (slot->embedding.empty()) read(kindInfo(kind).prompt, &slot->embedding);
+    State state = State::Waiting;
+    if (slot->embedding.empty()) {
+        // Better a near sentence than none: walking's for anything on the
+        // move, standing's for the rest.
+        const int k = static_cast<int>(kind);
+        const bool still = kind == Kind::Stand || kind == Kind::Turn || kind == Kind::SneakStand || kind == Kind::SneakTurn || k >= static_cast<int>(Kind::PickUp);
+        state = State::Fallback;
+        if (!still) read(kindInfo(Kind::Walk).prompt, &slot->embedding);
+        if (slot->embedding.empty()) read(kindInfo(Kind::Stand).prompt, &slot->embedding);
+        if (slot->embedding.empty()) read(kindInfo(Kind::Walk).prompt, &slot->embedding);
+    }
+    slot->state = slot->embedding.empty() ? State::Missing : state;
+}
+
+void PromptBank::setDirectories(const std::filesystem::path& shipped, const std::filesystem::path& cache) {
+    std::lock_guard lock(mutex_);
+    shipped_ = shipped;
+    cache_ = cache;
+    for (int i = 0; i < kKinds; ++i) resolve(&slots_[i], static_cast<Kind>(i));
+}
+
+void PromptBank::rescan() {
+    std::lock_guard lock(mutex_);
+    for (int i = 0; i < kKinds; ++i)
+        if (slots_[i].state != State::Ready) resolve(&slots_[i], static_cast<Kind>(i));
+}
+
+void PromptBank::setText(Kind kind, const std::string& text) {
+    std::string tidy = tidyPrompt(text);
+    if (tidy.empty()) tidy = kindInfo(kind).prompt;
+    std::lock_guard lock(mutex_);
+    Slot& slot = slots_[static_cast<int>(kind)];
+    if (slot.text == tidy && slot.state == State::Ready) return;
+    slot.text = tidy;
+    resolve(&slot, kind);
+}
+
+std::string PromptBank::text(Kind kind) const {
+    std::lock_guard lock(mutex_);
+    return slots_[static_cast<int>(kind)].text;
+}
+
+PromptBank::State PromptBank::state(Kind kind) const {
+    std::lock_guard lock(mutex_);
+    return slots_[static_cast<int>(kind)].state;
+}
+
+bool PromptBank::embedding(Kind kind, float* out) const {
+    std::lock_guard lock(mutex_);
+    const Slot& slot = slots_[static_cast<int>(kind)];
+    if (slot.embedding.size() != kTextWidth) return false;
+    std::memcpy(out, slot.embedding.data(), kTextWidth * 4);
+    return true;
+}
+
+bool PromptBank::pending(std::string* text) const {
+    std::lock_guard lock(mutex_);
+    for (const Slot& slot : slots_)
+        if (slot.state != State::Ready) {
+            *text = slot.text;
+            return true;
+        }
+    return false;
+}
+
+int PromptBank::pendingCount() const {
+    std::lock_guard lock(mutex_);
+    int n = 0;
+    for (const Slot& slot : slots_) n += slot.state != State::Ready;
+    return n;
+}
+
+void PromptBank::store(const std::string& text, const std::vector<float>& embedding) {
+    if (embedding.size() != kTextWidth) return;
+    std::lock_guard lock(mutex_);
+    if (!cache_.empty()) {
+        std::error_code ignored;
+        std::filesystem::create_directories(cache_, ignored);
+        const auto path = cache_ / (sha256(text) + ".bin");
+        auto partial = path;
+        partial += ".part";
+        std::ofstream file(partial, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(embedding.data()), kTextWidth * 4);
+        file.close();
+        if (file) std::filesystem::rename(partial, path, ignored);
+    }
+    for (Slot& slot : slots_)
+        if (slot.text == text) {
+            slot.embedding = embedding;
+            slot.state = State::Ready;
+        }
+    // Kinds with nothing to borrow until now may borrow this.
+    for (int i = 0; i < kKinds; ++i)
+        if (slots_[i].state == State::Missing) resolve(&slots_[i], static_cast<Kind>(i));
+}
+
+Baker::Baker(Options options, PromptBank* bank, Log log)
+    : options_(std::move(options)), bank_(bank), log_(std::move(log)), thread_([this] { run(); }) {}
+
+Baker::~Baker() {
+    {
+        std::lock_guard lock(mutex_);
+        stop_ = true;
+    }
+    wake_.notify_all();
+    if (thread_.joinable()) thread_.join();
+}
+
+void Baker::wake() {
+    {
+        std::lock_guard lock(mutex_);
+        poked_ = true;
+    }
+    wake_.notify_all();
+}
+
+std::string Baker::status() const {
+    std::lock_guard lock(mutex_);
+    return status_;
+}
+
+void Baker::run() {
+    auto say = [this](std::string text, bool log) {
+        if (log) log_(text);
+        std::lock_guard lock(mutex_);
+        status_ = std::move(text);
+    };
+    Tokenizer tokenizer;
+    std::string error;
+    std::error_code ignored;
+    if (!std::filesystem::exists(options_.model, ignored)) {
+        say("the text encoder is not installed: new sentences have to be baked with tools/bake_prompts.py", true);
+        return;
+    }
+    if (!tokenizer.load(options_.tokenizer, &error)) {
+        say("the text encoder's tokeniser could not be read: " + error, true);
+        return;
+    }
+    available_ = true;
+    say("idle", false);
+    TextEncoder encoder;
+    std::string failedText;
+    for (;;) {
+        std::string text;
+        {
+            std::unique_lock lock(mutex_);
+            wake_.wait(lock, [&] { return stop_ || poked_; });
+            if (stop_) return;
+            poked_ = false;
+        }
+        while (!stop_ && bank_->pending(&text) && text != failedText) {
+            working_ = true;
+            const auto begin = std::chrono::steady_clock::now();
+            if (!encoder.loaded()) {
+                say("loading the text encoder", false);
+                if (!encoder.load(options_.model, options_.library, options_.cpuThreads)) {
+                    say(encoder.status(), true);
+                    available_ = false;
+                    working_ = false;
+                    return;
+                }
+            }
+            say("encoding: " + text, false);
+            std::vector<std::int64_t> ids;
+            std::vector<float> pool, embedding;
+            if (tokenizer.encode(text, &ids, &pool) && encoder.encode(ids, pool, &embedding)) {
+                bank_->store(text, embedding);
+                ++baked_;
+                lastSeconds_ = std::chrono::duration<float>(std::chrono::steady_clock::now() - begin).count();
+                log_("baked the sentence \"" + text + "\" in " + std::to_string(static_cast<int>(lastSeconds_ * 10) / 10.0f).substr(0, 5) + " s on the CPU");
+            } else {
+                failedText = text;  // not again until something else changes
+                say("a sentence could not be encoded: " + (ids.empty() ? std::string("it is empty or too long") : encoder.status()), true);
+            }
+        }
+        // Gigabytes: not kept for a sentence that may never come.
+        encoder.unload();
+        working_ = false;
+        if (failedText.empty()) say("idle", false);
+    }
+}
+
+}  // namespace iw

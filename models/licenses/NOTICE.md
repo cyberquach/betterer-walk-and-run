@@ -6,17 +6,24 @@ CommonLibSSE-NG.
 - CommonLibSSE-NG 15.4.0, GPL-3.0-or-later, statically linked:
   https://github.com/alandtse/CommonLibSSE-NG/tree/adebc31dcfa65077594526e36373bbc4d8a474b4
   Its legacy MIT attribution is kept in CommonLib-Legacy-MIT-LICENSE.
-- NVIDIA MotionBricks source, Apache-2.0, Copyright (c) 2026 NVIDIA CORPORATION
-  & AFFILIATES (MotionBricks-LICENSE):
-  https://github.com/NVlabs/motionbricks/tree/54fc563aeaaf819a753d72cc9fdc6713989cdd43
-  The feature coding in src/core/model.cc and the walk controller in
-  src/core/controller.cc follow that source and its Scene Preview demo; they are
-  rewritten in C++, not copied. The skeleton and standing pose in
-  include/iw/soma_data.h are measured from the model's own output by
-  tools/make_data.py. No NVIDIA motion data is redistributed.
-- MotionBricks SOMA model: Licensed by NVIDIA Corporation under the NVIDIA Open
-  Model Agreement (NVIDIA-Open-Model-Agreement.txt). It is shipped modified;
-  see MotionBricks-Model-NOTICE.md.
+- NVIDIA ARDY source and Core skeleton, Apache-2.0, Copyright (c) 2026 NVIDIA
+  CORPORATION & AFFILIATES (ARDY-LICENSE): https://github.com/nv-tlabs/ardy
+  The feature coding in src/core/ardy.cc follows that source; it is rewritten
+  in C++, not copied. The skeleton, the normalisation statistics and the
+  standing pose in include/iw/skeleton_data.h come from the model's own data
+  and output, by tools/make_skeleton.py. No NVIDIA motion data is redistributed.
+- ARDY-Core-RP-20FPS-Horizon40 weights: licensed by NVIDIA Corporation under
+  the NVIDIA Open Model Agreement (NVIDIA-Open-Model-Agreement.txt). Exported
+  to ONNX without a language encoder, the weights unchanged; graph hashes and
+  the source revision are recorded in ardy_manifest.json.
+- The sentence embeddings in prompts/ are outputs of ARDY's text encoder
+  (LLM2Vec on Meta Llama 3 8B Instruct). The encoder itself
+  (text_encoder/llm2vec.onnx) is not part of the standard package; where it is
+  installed, Meta Llama 3 is under the Meta Llama 3 Community License and the
+  McGill-NLP LLM2Vec adapters under MIT. "Built with Meta Llama 3".
+- NVIDIA MotionBricks (MotionBricks-LICENSE, MotionBricks-Model-NOTICE.md): the
+  generator this mod used before ARDY. Its files remain in the source tree but
+  are no longer built or shipped.
 - ONNX Runtime 1.24.4, Microsoft, MIT (ONNXRuntime-LICENSE.txt and
   ONNXRuntime-ThirdPartyNotices.txt).
 - DirectML 1.15.4, Microsoft software licence (DirectML-LICENSE.txt).
