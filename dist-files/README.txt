@@ -21,13 +21,14 @@ sentence for each kind of movement: standing, turning, walking and running
 each way, sneaking and stairs.
 A sentence is used once it has been turned into an embedding ("baked"). The
 mod's own sentences are baked already (SKSE/Plugins/BettererWalkAndRun/prompts).
-To change a sentence, install the optional Betterer Walk and Run Text Encoder (its
-own download, about 9 GB) next to this mod. With it the Prompts page lets each
-sentence be edited, and a new one is baked in game, on the CPU and in the
-background, about six seconds a sentence on eight threads. While it works the
-encoder takes about 8 GB of memory, and lets go of it afterwards. Without it
-the Prompts page only shows the sentences in use. Until a
-sentence is baked its kind of movement keeps the sentence it had.
+The Prompts page lets each sentence be edited, and a new one is baked in game,
+on the CPU, in a few thousandths of a second, by a small text encoder the mod
+comes with (SKSE/Plugins/BettererWalkAndRun/text_small, about 35 MB). It was
+made from the encoder ARDY was trained with, a 9 GB language model, to give
+ARDY the same thing for the words movement is described with; on unusual
+words the two can differ. Until a sentence is baked its kind of movement
+keeps the sentence it had. Settings changed in game are kept as they are
+changed.
 
 The log is Documents/My Games/Skyrim Special Edition/SKSE/BettererWalkAndRun.log.
 Licences, including the model's, are in SKSE/Plugins/BettererWalkAndRun/licenses.

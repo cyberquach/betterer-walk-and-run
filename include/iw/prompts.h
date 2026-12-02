@@ -4,7 +4,9 @@
 // The model does not read a sentence but its embedding, 4096 values from a
 // large language model. Embeddings are kept on disk under the SHA-256 of
 // the sentence, so each sentence is encoded once: beforehand by
-// tools/bake_prompts.py, or in the game, on the CPU, by the Baker below.
+// tools/bake_prompts.py, or in the game, on the CPU, by the Baker below,
+// with the small encoder the mod comes with or the big one it was distilled
+// from.
 #pragma once
 #include <chrono>
 #include <array>
@@ -94,6 +96,19 @@ private:
     std::vector<std::int64_t> prefix_, suffix_;
     std::uint32_t poolPrefix_ = 0, poolSuffix_ = 0, maxTokens_ = 0;
 };
+
+// The text encoder's files under the mod's directory. The mod comes with a
+// small encoder made for ARDY alone (text_small/text_small.onnx, distilled
+// from the big one by tools/distill). The encoder ARDY was trained with,
+// LLM2Vec on Llama 3 (text_encoder/llm2vec.onnx, 9 GB), is not packaged; it
+// is used instead where it has been put there by hand. Both read the same
+// tokens and give the same 4096 values.
+struct EncoderFiles {
+    std::filesystem::path model, tokenizer;
+    bool compact = false;  // the small one (`small` is a macro in the Windows headers)
+    bool found = false;
+};
+EncoderFiles findTextEncoder(const std::filesystem::path& directory);
 
 // Encodes the bank's waiting sentences on its own thread, on the CPU. The
 // encoder is loaded for the work and let go of when there is no more.

@@ -8,3 +8,5 @@ __pycache__/
 out/
 models/text_encoder/*.onnx
 models/text_encoder/*.data
+models/text_small/*.onnx
+models/text_small/*.bin

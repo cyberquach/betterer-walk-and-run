@@ -29,7 +29,13 @@ movement is generated under a sentence that can be changed in game.
   A sentence without one borrows walking's or standing's until it is baked.
   `Baker` bakes in game: `src/core/tokenizer.cc` is the Llama 3 tokeniser in
   C++, and the encoder is an ONNX graph run on the CPU, loaded for the work
-  and let go of afterwards. Generation stays on the GPU meanwhile.
+  and let go of afterwards. Generation stays on the GPU meanwhile. There are
+  two encoders with one interface (token ids and a pool mask in, 4096 values
+  out): `text_small`, a small network distilled from LLM2Vec for ARDY alone,
+  which the mod comes with, and LLM2Vec itself, 9 GB, which is not packaged:
+  it is the teacher, and is used in game only where its folder
+  (`text_encoder`) has been put next to the small one by hand
+  (`findTextEncoder`). Each keeps what it bakes in a cache of its own.
 - `src/core/posture.cc` is the carriage: lean, shoulder movement, effort on
   slopes, and the sneak's crouch (until the sneak sentences are baked).
 - `src/core/ground.cc` stands the feet on the ground measured by rays under
@@ -55,17 +61,23 @@ Core, tests and simulator (Linux):
 `models/` needs the ARDY graphs (`ardy_history.onnx`, `ardy_step.onnx`,
 `ardy_decode.onnx`, `ardy_contract.bin`), exported from NVIDIA's checkpoint.
 
-The text encoder, for baking sentences (needs the Llama 3 8B Instruct weights
+The big text encoder, which the small one is distilled from (needs the Llama 3 8B Instruct weights
 and McGill's LLM2Vec adapters, as ARDY downloads them; the result is several
 gigabytes):
 
     tools/export_text_encoder.py <text_encoders cache> models/text_encoder --ardy-dir <ardy>
     tools/bake_prompts.py models/text_encoder models/prompts "A person ..."   # bake sentences off line
 
+The small text encoder the mod comes with is distilled from that one
+(`tools/distill/README.md` has the method and what it measures):
+
+    tools/distill/export_student.py build/distill build/distill/<run> models/text_small
+    tools/bake_prompts.py models/text_small out_dir "A person ..."            # milliseconds a sentence
+
 The plugin and the install archive (MSVC, natively or under Wine; see the
-docstring for the dependency layout). The text encoder goes in an optional
-archive of its own, `dist/BettererWalkAndRun-TextEncoder.zip`, installed next to
-the mod; only with it can sentences be changed in game:
+docstring for the dependency layout). The small text encoder
+(`models/text_small`) goes in the package, and is what lets sentences be
+changed in game. The big one is not packaged:
 
     tools/build_plugin.py package
 

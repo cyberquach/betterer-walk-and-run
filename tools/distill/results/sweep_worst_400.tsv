@@ -1,0 +1,400 @@
+miss	effect_teacher	effect_student	kind	word	sentence
+1.057	1.278	0.794	dict:verb	shat	A person shats forward.
+1.051	1.249	0.944	dict:verb	flatulence	A person flatulences forward.
+1.041	1.086	0.587	dict:adverb	lariat	A person walks forward lariat.
+1.028	1.231	0.936	dict:verb	flatulent	A person flatulents forward.
+1.014	1.273	0.769	dict:verb	shit	A person shits forward.
+0.983	1.202	0.618	dict:verb	parries	A person parries forward.
+0.980	1.276	0.895	dict:verb	shave	A person shaves forward.
+0.968	1.242	0.705	dict:verb	laughter	A person laughters forward.
+0.960	1.222	0.578	dict:verb	vivisection	A person vivisections forward.
+0.960	1.233	0.732	dict:verb	lacrimal	A person lacrimals forward.
+0.958	1.038	0.657	dict:adverb	pheasants	A person walks forward pheasants.
+0.949	1.087	0.887	dict:verb	telescopic	A person telescopics forward.
+0.945	1.167	0.703	dict:verb	ringtone	A person ringtones forward.
+0.935	1.123	0.692	dict:verb	circumcising	A person circumcisings forward.
+0.934	1.104	0.471	dict:verb	eliminating	A person eliminatings forward.
+0.927	1.129	0.604	dict:verb	through	A person throughs forward.
+0.924	1.045	0.520	dict:role	lariat	A lariat walks forward.
+0.921	1.159	0.584	dict:verb	unlike	A person unlikes forward.
+0.920	0.989	1.050	dict:verb	taillight	A person taillights forward.
+0.917	0.912	0.824	dict:adverb	lathe	A person walks forward lathe.
+0.916	1.161	0.555	dict:verb	groom	A person grooms forward.
+0.903	0.883	0.700	dict:role	pigtails	A pigtails walks forward.
+0.899	0.842	0.717	dict:adverb	seething	A person walks forward seething.
+0.898	0.889	0.969	dict:adverb	craps	A person walks forward craps.
+0.896	1.252	0.837	dict:verb	tongue	A person tongues forward.
+0.895	0.916	0.710	dict:role	sulkies	A sulkies walks forward.
+0.893	0.963	0.577	dict:adverb	coleslaw	A person walks forward coleslaw.
+0.893	0.812	0.732	game:who	housecarl	A housecarl walks forward.
+0.893	0.728	0.863	dict:adverb	housebroken	A person walks forward housebroken.
+0.892	1.063	1.026	game:who	housecarl	A housecarl runs forward.
+0.890	1.230	0.635	dict:verb	wee	A person wees forward.
+0.889	0.980	0.587	dict:adverb	potty	A person walks forward potty.
+0.886	1.112	0.570	dict:adverb	nailing	A person walks forward nailing.
+0.885	0.956	0.774	dict:role	pigtail	A pigtail walks forward.
+0.883	0.874	1.179	list:verb	advance	advancing
+0.880	1.068	0.858	dict:verb	telescoping	A person telescopings forward.
+0.879	1.059	0.517	dict:verb	espionage	A person espionages forward.
+0.879	0.970	0.892	dict:adverb	earwigs	A person walks forward earwigs.
+0.878	1.116	0.806	dict:verb	firing	A person firings forward.
+0.875	1.169	0.929	game:who	draugr	A draugr runs forward.
+0.874	1.010	0.503	dict:like	pheasant	A person walks forward like a pheasant.
+0.872	0.836	0.883	dict:like	gorse	A person walks forward like a gorse.
+0.872	1.142	0.615	dict:verb	stirrup	A person stirrups forward.
+0.871	0.945	0.455	dict:adverb	lemurs	A person walks forward lemurs.
+0.871	1.026	0.956	dict:verb	whimper	A person whimpers forward.
+0.870	0.770	0.786	dict:role	catatonic	A catatonic walks forward.
+0.869	1.062	0.988	game:who	housecarl	A housecarl jogs forward.
+0.869	0.944	0.563	game:who	draugr	A draugr walks forward.
+0.868	0.836	0.859	dict:adverb	gorse	A person walks forward gorse.
+0.867	0.883	0.763	dict:role	mutton	A mutton walks forward.
+0.867	1.122	0.697	dict:verb	scything	A person scythings forward.
+0.866	0.991	0.626	dict:role	coleslaw	A coleslaw walks forward.
+0.865	0.588	0.911	dict:adverb	urbane	A person walks forward urbane.
+0.864	1.186	0.909	game:who	draugr	A draugr jogs forward.
+0.863	1.152	0.868	dict:verb	badminton	A person badmintons forward.
+0.862	0.993	0.668	dict:role	potty	A potty walks forward.
+0.862	1.044	0.543	dict:like	lariat	A person walks forward like a lariat.
+0.862	0.915	0.516	dict:adverb	viscera	A person walks forward viscera.
+0.861	1.040	0.506	dict:verb	inviting	A person invitings forward.
+0.859	0.944	0.445	dict:adverb	entrails	A person walks forward entrails.
+0.859	0.954	0.524	dict:adverb	pheasant	A person walks forward pheasant.
+0.859	0.924	0.468	dict:adverb	carrion	A person walks forward carrion.
+0.859	0.994	0.589	dict:like	potty	A person walks forward like a potty.
+0.858	0.902	0.564	dict:adverb	baas	A person walks forward baas.
+0.858	0.980	0.714	dict:adverb	lampreys	A person walks forward lampreys.
+0.858	1.013	0.684	dict:adverb	microwave	A person walks forward microwave.
+0.858	0.905	0.704	dict:role	lathe	A lathe walks forward.
+0.857	1.120	0.628	dict:verb	detest	A person detests forward.
+0.856	0.966	0.516	dict:adverb	alpaca	A person walks forward alpaca.
+0.856	0.938	0.324	dict:adverb	attics	A person walks forward attics.
+0.853	0.926	0.665	dict:role	dressage	A dressage walks forward.
+0.852	0.755	0.716	dict:adverb	dyes	A person walks forward dyes.
+0.852	0.890	0.804	dict:like	lathe	A person walks forward like a lathe.
+0.852	1.103	0.626	dict:verb	park	A person parks forward.
+0.852	1.007	0.437	dict:verb	ogling	A person oglings forward.
+0.851	0.929	0.311	dict:role	prohibits	A prohibits walks forward.
+0.851	1.175	1.082	list:verb	sprint	sprinting
+0.851	1.134	0.720	dict:role	roadkill	A roadkill walks forward.
+0.851	1.141	0.566	dict:verb	fire	A person fires forward.
+0.850	0.927	0.526	dict:role	pederasts	A pederasts walks forward.
+0.850	0.957	0.954	list:role	pirate	pirate walk
+0.850	0.950	0.340	dict:role	pliers	A pliers walks forward.
+0.849	0.793	0.789	dict:adverb	taillights	A person walks forward taillights.
+0.849	0.923	0.575	dict:adverb	refectory	A person walks forward refectory.
+0.848	1.529	1.379	game:who	draugr	A draugr turns around.
+0.848	0.959	0.528	dict:role	sparrow	A sparrow walks forward.
+0.848	1.123	1.065	game:who	housecarl	A housecarl sprints forward.
+0.846	0.868	0.609	dict:role	hags	A hags walks forward.
+0.846	0.967	0.617	dict:adverb	croissants	A person walks forward croissants.
+0.845	0.997	0.657	dict:role	tire	A tire walks forward.
+0.845	1.042	0.827	list:adjective	obese	obese walk
+0.844	0.920	0.535	dict:adverb	champagnes	A person walks forward champagnes.
+0.843	0.997	0.711	dict:adverb	bloodshot	A person walks forward bloodshot.
+0.842	0.869	0.406	dict:adverb	venison	A person walks forward venison.
+0.842	0.769	0.967	dict:adverb	crabbiest	A person walks forward crabbiest.
+0.842	1.009	0.613	dict:verb	equitable	A person equitables forward.
+0.842	0.910	0.550	dict:role	tractors	A tractors walks forward.
+0.842	0.921	0.565	dict:role	pheasants	A pheasants walks forward.
+0.840	0.976	0.857	game:who	housecarl	A housecarl walks forward slowly.
+0.840	0.853	0.493	dict:adverb	greets	A person walks forward greets.
+0.840	1.031	0.541	dict:role	carrion	A carrion walks forward.
+0.838	1.255	1.096	game:who	housecarl	A housecarl sneaks forward.
+0.838	1.054	0.526	dict:verb	beep	A person beeps forward.
+0.837	0.768	0.699	dict:adverb	plumper	A person walks forward plumper.
+0.837	1.027	0.483	dict:role	hanky	A hanky walks forward.
+0.835	0.902	0.836	dict:adverb	chucking	A person walks forward chucking.
+0.834	1.158	0.656	dict:verb	mayonnaise	A person mayonnaises forward.
+0.833	0.916	0.773	dict:role	bombshells	A bombshells walks forward.
+0.833	0.973	0.699	dict:verb	soccer	A person soccers forward.
+0.831	1.258	1.007	game:who	draugr	A draugr sprints forward.
+0.830	1.034	0.374	dict:adverb	geldings	A person walks forward geldings.
+0.829	1.105	0.840	list:role	wounded man	wounded man walk
+0.829	0.908	0.403	dict:like	tout	A person walks forward like a tout.
+0.829	1.153	0.594	dict:verb	weep	A person weeps forward.
+0.828	1.102	0.634	dict:verb	recast	A person recasts forward.
+0.828	0.955	0.529	dict:role	pederast	A pederast walks forward.
+0.827	0.954	0.664	dict:adverb	dingoes	A person walks forward dingoes.
+0.826	1.055	0.510	dict:verb	prepackage	A person prepackages forward.
+0.825	1.008	0.843	dict:verb	quicksand	A person quicksands forward.
+0.824	0.944	0.375	dict:adverb	prone	A person walks forward prone.
+0.823	1.079	0.781	game:who	draugr	A draugr walks forward slowly.
+0.823	0.878	0.326	dict:adverb	gory	A person walks forward gory.
+0.823	0.921	0.669	dict:adverb	crockery	A person walks forward crockery.
+0.822	1.085	0.694	dict:verb	giving	A person givings forward.
+0.822	1.104	0.569	dict:verb	fecal	A person fecals forward.
+0.822	1.204	0.859	dict:verb	blink	A person blinks forward.
+0.822	1.024	0.493	dict:verb	smoker	A person smokers forward.
+0.822	1.039	0.434	dict:verb	page	A person pages forward.
+0.822	0.919	0.763	dict:adverb	whimpers	A person walks forward whimpers.
+0.821	1.036	0.479	dict:role	cask	A cask walks forward.
+0.820	0.920	0.777	dict:verb	exploding	A person explodings forward.
+0.820	0.833	0.732	dict:adverb	placentals	A person walks forward placentals.
+0.820	1.099	0.741	dict:verb	surface	A person surfaces forward.
+0.820	0.890	0.759	dict:adverb	mutton	A person walks forward mutton.
+0.820	0.872	0.198	dict:adverb	ass	A person walks forward ass.
+0.819	1.198	1.000	dict:verb	saliva	A person salivas forward.
+0.819	0.893	0.696	dict:adverb	gnats	A person walks forward gnats.
+0.818	0.961	0.608	dict:role	gnats	A gnats walks forward.
+0.818	1.008	0.934	list:adjective	freezing	freezing walk
+0.818	0.911	0.643	dict:adverb	robbing	A person walks forward robbing.
+0.818	1.123	0.752	dict:verb	watering	A person waterings forward.
+0.817	1.081	0.527	dict:verb	prohibit	A person prohibits forward.
+0.817	1.002	0.858	list:role	toddler	toddler walk
+0.816	1.085	0.485	dict:verb	thee	A person thees forward.
+0.816	0.957	0.785	dict:verb	housebroken	A person housebrokens forward.
+0.816	0.822	0.544	dict:like	ouch	A person walks forward like an ouch.
+0.815	1.096	0.836	dict:verb	lye	A person lyes forward.
+0.815	1.079	0.535	dict:verb	ahem	A person ahems forward.
+0.815	0.978	0.708	dict:adverb	crufts	A person walks forward crufts.
+0.814	0.947	0.391	dict:role	offal	An offal walks forward.
+0.814	0.834	0.550	dict:adverb	sparrow	A person walks forward sparrow.
+0.813	0.898	1.032	dict:verb	reeling	A person reelings forward.
+0.813	1.132	0.640	dict:verb	sodomy	A person sodomys forward.
+0.813	0.901	0.506	dict:adverb	blimp	A person walks forward blimp.
+0.811	1.197	0.734	dict:verb	rejecting	A person rejectings forward.
+0.811	1.069	0.618	dict:verb	server	A person servers forward.
+0.810	1.046	0.716	dict:adverb	shaves	A person walks forward shaves.
+0.810	0.926	0.513	dict:role	entrails	An entrails walks forward.
+0.810	1.014	0.722	dict:role	volleyball	A volleyball walks forward.
+0.810	0.895	0.591	dict:adverb	tractors	A person walks forward tractors.
+0.809	1.037	0.541	dict:verb	concentrating	A person concentratings forward.
+0.808	0.903	0.721	dict:adverb	craters	A person walks forward craters.
+0.808	0.622	0.802	dict:adverb	singling	A person walks forward singling.
+0.807	0.950	0.411	dict:role	vise	A vise walks forward.
+0.807	0.973	0.523	dict:adverb	starlings	A person walks forward starlings.
+0.807	0.868	0.546	dict:adverb	sporran	A person walks forward sporran.
+0.807	1.002	0.572	dict:verb	typing	A person typings forward.
+0.807	0.958	0.621	dict:role	pimple	A pimple walks forward.
+0.807	0.812	0.702	dict:adverb	blitzed	A person walks forward blitzed.
+0.806	1.069	0.820	dict:verb	marihuana	A person marihuanas forward.
+0.806	0.899	0.683	dict:role	pederasty	A pederasty walks forward.
+0.806	0.962	0.656	dict:like	crufts	A person walks forward like a crufts.
+0.806	0.847	0.644	dict:adverb	disconsolate	A person walks forward disconsolate.
+0.806	0.985	0.434	dict:verb	cove	A person coves forward.
+0.806	1.014	0.448	dict:adverb	fridges	A person walks forward fridges.
+0.806	1.017	0.765	list:role	thief	thief walk
+0.806	1.211	0.688	dict:verb	parry	A person parrys forward.
+0.806	0.937	0.676	dict:like	steer	A person walks forward like a steer.
+0.804	1.063	0.588	dict:verb	sorriest	A person sorriests forward.
+0.803	0.908	0.447	dict:adverb	offal	A person walks forward offal.
+0.803	0.949	0.445	dict:role	hag	A hag walks forward.
+0.802	0.585	0.880	dict:role	urbane	An urbane walks forward.
+0.802	1.449	1.337	game:who	housecarl	A housecarl turns around.
+0.802	1.125	1.104	dict:verb	lockjaw	A person lockjaws forward.
+0.802	0.947	0.681	dict:adverb	quicksands	A person walks forward quicksands.
+0.802	0.964	0.586	dict:like	pheasants	A person walks forward like a pheasants.
+0.802	0.782	0.729	dict:like	caster	A person walks forward like a caster.
+0.801	0.854	0.371	dict:adverb	fatter	A person walks forward fatter.
+0.801	1.152	0.667	dict:verb	despise	A person despises forward.
+0.801	1.087	0.810	dict:verb	limbo	A person limbos forward.
+0.800	0.974	0.551	dict:verb	tractor	A person tractors forward.
+0.800	1.215	0.759	dict:verb	larynx	A person larynxs forward.
+0.800	0.853	0.852	dict:like	catsup	A person walks forward like a catsup.
+0.799	0.882	0.262	dict:role	ass	An ass walks forward.
+0.799	0.790	0.716	dict:adverb	bullion	A person walks forward bullion.
+0.799	1.010	0.717	dict:like	kettle	A person walks forward like a kettle.
+0.798	1.172	0.756	dict:verb	spitting	A person spittings forward.
+0.798	0.853	0.724	dict:verb	parkour	A person parkours forward.
+0.797	1.103	0.573	dict:verb	sysadmin	A person sysadmins forward.
+0.797	0.996	0.753	game:how	with daggers drawn	A person walks forward with daggers drawn.
+0.796	0.569	0.859	dict:like	housebroken	A person walks forward like a housebroken.
+0.796	0.950	0.425	dict:verb	paid	A person paids forward.
+0.796	0.900	0.420	dict:role	stoner	A stoner walks forward.
+0.796	1.099	0.902	game:who	jarl	A jarl runs forward.
+0.795	0.883	0.475	dict:role	thieve	A thieve walks forward.
+0.795	0.995	0.736	dict:role	cribbing	A cribbing walks forward.
+0.795	0.675	0.615	dict:adverb	oceangoing	A person walks forward oceangoing.
+0.795	0.969	0.448	dict:role	herring	A herring walks forward.
+0.794	0.923	0.699	dict:role	rug	A rug walks forward.
+0.794	0.885	0.435	dict:adverb	sundaes	A person walks forward sundaes.
+0.793	1.062	0.648	dict:verb	origami	A person origamis forward.
+0.793	1.059	0.689	dict:verb	retelling	A person retellings forward.
+0.793	0.993	0.998	dict:verb	lisle	A person lisles forward.
+0.793	0.909	0.429	dict:adverb	seasonings	A person walks forward seasonings.
+0.793	0.912	0.520	dict:role	discourages	A discourages walks forward.
+0.792	0.945	0.602	dict:like	coleslaw	A person walks forward like a coleslaw.
+0.792	1.060	0.610	dict:verb	ass	A person ass forward.
+0.792	1.096	0.666	dict:verb	abhorrence	A person abhorrences forward.
+0.791	0.938	0.345	dict:adverb	wept	A person walks forward wept.
+0.791	1.049	0.466	dict:adverb	bison	A person walks forward bison.
+0.791	0.978	0.834	list:role	pensioner	pensioner walk
+0.790	1.176	0.719	dict:verb	whinnied	A person whinnieds forward.
+0.790	1.346	1.254	list:verb	slink	slinking
+0.790	0.739	0.751	dict:role	horde	A horde walks forward.
+0.790	0.997	0.386	dict:like	newt	A person walks forward like a newt.
+0.789	1.083	0.789	dict:verb	cattlemen	A person cattlemens forward.
+0.789	0.896	0.623	dict:role	taillight	A taillight walks forward.
+0.789	1.040	0.515	dict:verb	these	A person theses forward.
+0.789	0.754	0.658	dict:adverb	catatonic	A person walks forward catatonic.
+0.789	1.090	0.634	dict:verb	bookmark	A person bookmarks forward.
+0.789	0.840	0.436	dict:adverb	rug	A person walks forward rug.
+0.789	1.047	0.719	dict:verb	vape	A person vapes forward.
+0.788	0.891	0.735	dict:adverb	pigtail	A person walks forward pigtail.
+0.788	0.989	0.823	dict:verb	unwilling	A person unwillings forward.
+0.788	0.901	0.296	dict:role	prone	A prone walks forward.
+0.788	0.863	0.448	dict:role	steer	A steer walks forward.
+0.788	0.694	0.634	dict:role	oceangoing	An oceangoing walks forward.
+0.788	1.127	0.574	dict:verb	yummiest	A person yummiests forward.
+0.787	0.909	0.672	dict:adverb	fangs	A person walks forward fangs.
+0.787	0.860	0.668	dict:adverb	dressage	A person walks forward dressage.
+0.787	0.856	0.789	dict:like	rug	A person walks forward like a rug.
+0.786	1.302	1.064	game:how	with daggers drawn	A person runs forward with daggers drawn.
+0.786	0.971	0.440	dict:role	shitting	A shitting walks forward.
+0.786	1.065	0.673	dict:verb	wash	A person washs forward.
+0.785	0.906	0.644	dict:role	blimp	A blimp walks forward.
+0.785	1.178	1.116	game:who	housecarl	A housecarl walks backward.
+0.785	0.998	0.814	dict:like	leash	A person walks forward like a leash.
+0.785	0.840	0.563	dict:adverb	joists	A person walks forward joists.
+0.784	0.881	0.461	dict:adverb	pigtails	A person walks forward pigtails.
+0.784	1.120	0.828	dict:verb	cattleman	A person cattlemans forward.
+0.784	1.096	0.597	dict:verb	serving	A person servings forward.
+0.784	1.131	0.665	dict:verb	cowhide	A person cowhides forward.
+0.784	1.000	0.813	dict:verb	flirt	A person flirts forward.
+0.783	1.022	0.655	dict:verb	misdone	A person misdones forward.
+0.783	1.208	0.921	dict:verb	slapping	A person slappings forward.
+0.783	0.894	0.718	dict:role	crockery	A crockery walks forward.
+0.783	0.826	0.599	dict:like	bummer	A person walks forward like a bummer.
+0.783	1.018	0.673	dict:verb	hardwired	A person hardwireds forward.
+0.783	0.929	0.412	dict:role	combine	A combine walks forward.
+0.783	1.194	0.661	dict:adverb	shitting	A person walks forward shitting.
+0.782	1.204	0.752	dict:verb	rearmed	A person rearmeds forward.
+0.782	0.935	0.653	dict:role	softballs	A softballs walks forward.
+0.782	0.916	0.615	dict:adverb	flasks	A person walks forward flasks.
+0.781	0.914	0.965	dict:verb	marijuana	A person marijuanas forward.
+0.781	0.898	0.585	dict:like	breeder	A person walks forward like a breeder.
+0.781	1.131	0.718	dict:verb	potbelly	A person potbellys forward.
+0.781	0.856	0.615	dict:adverb	skintight	A person walks forward skintight.
+0.781	0.891	0.766	dict:role	pumpernickel	A pumpernickel walks forward.
+0.781	0.929	0.400	dict:role	newt	A newt walks forward.
+0.781	0.715	0.677	dict:adverb	unsmiling	A person walks forward unsmiling.
+0.781	0.976	0.517	dict:verb	millennia	A person millennias forward.
+0.781	0.903	0.655	dict:role	smelly	A smelly walks forward.
+0.780	1.060	0.615	dict:verb	massaging	A person massagings forward.
+0.780	0.909	0.738	dict:verb	disagreed	A person disagreeds forward.
+0.780	0.872	0.642	dict:adverb	stretchers	A person walks forward stretchers.
+0.779	1.208	0.951	dict:verb	whinny	A person whinnys forward.
+0.779	0.993	0.697	dict:role	bitch	A bitch walks forward.
+0.778	0.812	0.681	dict:adverb	pederasty	A person walks forward pederasty.
+0.778	0.927	0.466	dict:role	flayed	A flayed walks forward.
+0.778	1.091	0.809	game:how	carrying a body over their shoulder	A person walks forward carrying a body over their shoulder.
+0.778	0.975	0.545	dict:verb	pregnancy	A person pregnancys forward.
+0.778	0.915	0.519	dict:role	pheasant	A pheasant walks forward.
+0.778	0.776	0.556	dict:role	mutes	A mutes walks forward.
+0.777	1.021	0.613	dict:verb	see	A person sees forward.
+0.777	1.006	0.456	dict:verb	int	A person ints forward.
+0.777	0.791	0.639	dict:adverb	lands	A person walks forward lands.
+0.777	1.142	0.811	dict:verb	catarrh	A person catarrhs forward.
+0.776	0.718	0.631	dict:adverb	jaded	A person walks forward jaded.
+0.776	1.006	0.526	dict:verb	trim	A person trims forward.
+0.776	1.073	0.611	dict:verb	those	A person thoses forward.
+0.776	0.824	0.702	dict:adverb	taillight	A person walks forward taillight.
+0.776	1.118	0.503	dict:role	kickoff	A kickoff walks forward.
+0.776	0.869	0.478	dict:adverb	skinned	A person walks forward skinned.
+0.775	0.997	0.504	dict:verb	hatred	A person hatreds forward.
+0.775	0.806	0.578	game:who	jarl	A jarl walks forward.
+0.775	0.870	0.527	dict:adverb	herring	A person walks forward herring.
+0.775	1.133	0.664	dict:verb	picnic	A person picnics forward.
+0.775	0.927	0.352	dict:adverb	vogue	A person walks forward vogue.
+0.775	1.125	0.756	dict:verb	goodnight	A person goodnights forward.
+0.774	1.127	0.631	dict:verb	faxes	A person faxes forward.
+0.774	0.769	0.489	dict:adverb	ornery	A person walks forward ornery.
+0.774	1.063	0.811	dict:verb	hygiene	A person hygienes forward.
+0.773	1.075	0.684	dict:verb	caliber	A person calibers forward.
+0.773	0.856	0.620	dict:role	taillights	A taillights walks forward.
+0.773	0.881	0.398	dict:role	venison	A venison walks forward.
+0.773	0.814	0.232	dict:role	servers	A servers walks forward.
+0.773	1.151	1.263	list:verb	lumber	lumbering
+0.773	0.841	0.515	dict:adverb	sperms	A person walks forward sperms.
+0.772	1.017	0.522	dict:verb	farewell	A person farewells forward.
+0.772	0.916	0.595	dict:role	breeder	A breeder walks forward.
+0.772	0.986	0.501	dict:like	valve	A person walks forward like a valve.
+0.772	1.061	0.519	dict:adverb	weeing	A person walks forward weeing.
+0.772	0.919	0.485	dict:like	entrails	A person walks forward like an entrails.
+0.771	0.778	0.587	dict:adverb	mope	A person walks forward mope.
+0.771	1.124	0.611	dict:verb	baa	A person baas forward.
+0.771	0.929	0.502	dict:role	treeing	A treeing walks forward.
+0.771	0.905	0.434	dict:role	adder	An adder walks forward.
+0.771	1.017	0.499	dict:verb	greatest	A person greatests forward.
+0.771	0.910	0.622	dict:adverb	smelly	A person walks forward smelly.
+0.771	0.912	0.631	dict:role	croissants	A croissants walks forward.
+0.771	1.322	1.166	game:who	draugr	A draugr stands still.
+0.770	0.913	0.586	dict:adverb	vapes	A person walks forward vapes.
+0.770	1.161	0.757	dict:verb	unpublished	A person unpublisheds forward.
+0.770	0.980	0.787	dict:verb	sung	A person sungs forward.
+0.770	0.883	0.757	dict:role	barrette	A barrette walks forward.
+0.770	0.895	0.624	dict:adverb	implodes	A person walks forward implodes.
+0.769	0.971	0.589	dict:role	midge	A midge walks forward.
+0.769	0.737	0.772	dict:like	catatonic	A person walks forward like a catatonic.
+0.769	1.159	1.009	dict:verb	snore	A person snores forward.
+0.769	0.995	0.483	dict:verb	prosecutor	A person prosecutors forward.
+0.768	0.988	0.560	dict:verb	respire	A person respires forward.
+0.768	0.816	0.703	dict:adverb	bleeds	A person walks forward bleeds.
+0.768	0.943	0.395	dict:role	valve	A valve walks forward.
+0.768	0.894	0.563	dict:adverb	scotch	A person walks forward scotch.
+0.768	1.130	0.670	dict:verb	yummy	A person yummys forward.
+0.768	0.710	0.704	dict:adverb	fagged	A person walks forward fagged.
+0.767	0.934	0.482	dict:role	chariot	A chariot walks forward.
+0.767	1.047	0.912	list:adjective	fearful	fearful walk
+0.767	0.934	0.601	dict:adverb	bum	A person walks forward bum.
+0.767	0.919	0.495	dict:like	stench	A person walks forward like a stench.
+0.767	0.972	0.819	dict:like	barker	A person walks forward like a barker.
+0.766	0.814	0.393	dict:role	jinns	A jinns walks forward.
+0.766	0.994	0.688	dict:like	dishwasher	A person walks forward like a dishwasher.
+0.766	0.919	0.407	dict:like	cleanup	A person walks forward like a cleanup.
+0.766	0.802	0.685	dict:adverb	nightmarish	A person walks forward nightmarish.
+0.766	1.008	0.715	dict:verb	bitumen	A person bitumens forward.
+0.766	0.773	0.471	dict:adverb	parkour	A person walks forward parkour.
+0.766	0.956	0.651	dict:like	tire	A person walks forward like a tire.
+0.765	1.121	0.769	dict:verb	scull	A person sculls forward.
+0.765	1.111	0.775	dict:verb	lapidary	A person lapidarys forward.
+0.765	1.090	0.787	dict:verb	sideburns	A person sideburns forward.
+0.765	1.007	0.868	dict:verb	misunderstood	A person misunderstoods forward.
+0.765	0.821	0.605	dict:role	stretchers	A stretchers walks forward.
+0.765	0.839	0.603	dict:role	joist	A joist walks forward.
+0.765	1.013	0.859	dict:role	earwigs	An earwigs walks forward.
+0.765	0.678	0.904	dict:like	bottomless	A person walks forward like a bottomless.
+0.765	0.823	0.554	dict:adverb	sorriest	A person walks forward sorriest.
+0.765	1.281	0.785	dict:verb	budgerigar	A person budgerigars forward.
+0.764	0.958	0.469	dict:adverb	chariot	A person walks forward chariot.
+0.764	0.896	0.451	dict:adverb	egrets	A person walks forward egrets.
+0.764	0.996	0.827	dict:verb	built	A person builts forward.
+0.764	0.860	0.395	dict:like	john	A person walks forward like a john.
+0.764	0.778	0.706	dict:adverb	carped	A person walks forward carped.
+0.764	1.047	0.548	dict:role	sexpot	A sexpot walks forward.
+0.763	1.219	1.199	game:other	A person keeps watch.	A person keeps watch.
+0.763	0.780	0.705	dict:like	nightmarish	A person walks forward like a nightmarish.
+0.763	0.863	0.710	dict:adverb	treadmills	A person walks forward treadmills.
+0.762	1.088	0.562	dict:verb	hearkening	A person hearkenings forward.
+0.762	1.083	0.692	dict:verb	silverware	A person silverwares forward.
+0.762	0.988	0.806	list:role	farmer	farmer walk
+0.762	0.978	0.469	dict:role	boulders	A boulders walks forward.
+0.762	0.950	0.839	dict:verb	bleed	A person bleeds forward.
+0.762	0.871	0.514	dict:role	gantry	A gantry walks forward.
+0.761	0.882	0.673	dict:like	quicksands	A person walks forward like a quicksands.
+0.761	1.199	0.775	dict:verb	unhorsing	A person unhorsings forward.
+0.761	1.302	1.117	game:who	draugr	A draugr sneaks forward.
+0.761	0.971	0.509	dict:role	bowlder	A bowlder walks forward.
+0.761	1.151	0.697	dict:verb	catcalled	A person catcalleds forward.
+0.760	1.142	0.699	dict:verb	fisticuffs	A person fisticuffs forward.
+0.760	1.038	0.631	dict:verb	greet	A person greets forward.
+0.760	0.945	0.439	dict:role	neither	A neither walks forward.
+0.760	0.803	0.768	dict:adverb	paraffin	A person walks forward paraffin.
+0.760	1.034	0.826	dict:adverb	soapbox	A person walks forward soapbox.
+0.760	1.008	0.553	dict:verb	suppresses	A person suppresses forward.
+0.759	0.805	1.052	dict:role	crabbiest	A crabbiest walks forward.
+0.759	1.042	0.713	list:role	ape	ape walk
+0.759	0.973	0.858	dict:verb	shipwreck	A person shipwrecks forward.
+0.759	0.843	0.601	dict:adverb	culling	A person walks forward culling.
+0.758	1.168	0.951	dict:verb	handspring	A person handsprings forward.
+0.758	0.896	0.744	dict:adverb	alcohols	A person walks forward alcohols.
+0.758	0.932	0.690	dict:verb	bracken	A person brackens forward.
+0.758	0.864	0.469	dict:adverb	farewells	A person walks forward farewells.
+0.757	1.084	0.710	dict:verb	disinterring	A person disinterrings forward.
+0.757	0.964	0.610	dict:like	badgers	A person walks forward like a badgers.
+0.757	1.030	0.571	dict:verb	garden	A person gardens forward.
+0.757	1.350	1.267	game:who	housecarl	A housecarl side steps to the left.
+0.757	1.038	0.528	dict:verb	vaped	A person vapeds forward.
+0.757	1.321	1.116	game:how	carrying a body over their shoulder	A person walks backward carrying a body over their shoulder.
+0.757	1.018	0.514	dict:role	brassiere	A brassiere walks forward.

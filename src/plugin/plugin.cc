@@ -245,6 +245,7 @@ std::atomic<Worker*> g_worker{nullptr};
 PromptBank g_bank;  // the sentences and their embeddings; has its own lock
 AnchorBank g_anchors;  // each kind of movement's own clip, made by the worker; has its own lock
 std::atomic<Baker*> g_baker{nullptr};
+bool g_smallEncoder = false;  // which text encoder the baker runs: set once, before it starts
 std::atomic<std::uint64_t> g_nextReport{0};
 std::string g_device = "not started";
 
@@ -1126,7 +1127,11 @@ void EnsureWorker() {
     options.anchorCache = g_directory / L"anchor_cache";
     options.bakeWhenTold = true;
     // The sentences first: the worker reads their embeddings from its first run.
-    g_bank.setDirectories(g_directory / L"prompts", g_directory / L"prompt_cache");
+    // Which text encoder: the small one's embeddings are close to the big
+    // one's but not the same, so each keeps what it made in a folder of its own.
+    const EncoderFiles encoder = findTextEncoder(g_directory);
+    g_smallEncoder = encoder.compact;
+    g_bank.setDirectories(g_directory / L"prompts", g_directory / (encoder.compact ? L"prompt_cache_small" : L"prompt_cache"));
     LoadPrompts(&g_bank);
     int ready = 0;
     for (int k = 0; k < kKinds; ++k) ready += g_bank.state(static_cast<Kind>(k)) == PromptBank::State::Ready;
@@ -1136,8 +1141,9 @@ void EnsureWorker() {
     SKSE::log::info("loading ARDY from {}", g_directory.string());
     if (g_settings.bakePrompts) {
         Baker::Options baking;
-        baking.model = g_directory / L"text_encoder" / L"llm2vec.onnx";
-        baking.tokenizer = g_directory / L"text_encoder" / L"tokenizer.bin";
+        baking.model = encoder.model;
+        baking.tokenizer = encoder.tokenizer;
+        SKSE::log::info("text encoder: {}", !encoder.found ? "not found" : encoder.compact ? "the small one (text_small)" : "LLM2Vec (text_encoder)");
         baking.library = options.library;
         baking.cpuThreads = g_settings.bakeThreads;
         auto* baker = new Baker(baking, &g_bank, log);
@@ -1186,10 +1192,43 @@ struct Gui {
     void (*sameLine)(float, float) = nullptr;
     bool (*inputText)(const char*, char*, size_t, int, void*, void*) = nullptr;  // optional
     void (*progressBar)(float, ImVec2, const char*) = nullptr;                   // optional
+    bool (*collapsingHeader)(const char*, int) = nullptr;                        // optional
 } g_gui;
-std::string g_saved;
 
 void Line(const std::string& text) { g_gui.text(text.c_str(), nullptr); }
+
+// A heading that opens and closes what is under it; closed to begin with.
+// A tick box where the framework has no such heading.
+bool Fold(const char* label, bool* open) {
+    if (g_gui.collapsingHeader) return g_gui.collapsingHeader(label, 0);
+    g_gui.checkbox(label, open);
+    return *open;
+}
+
+// What a sentence can do, as measured: one sentence, one word changed at a
+// time, the same eight draws of noise each, without a path.
+void PromptTips() {
+    static bool open = false;
+    if (!Fold("What the words can and cannot do", &open)) return;
+    Line("The model does not read the words. The whole sentence becomes one summary of 4096 numbers,");
+    Line("and only what the model met in training moves it. On a walk forward, these did:");
+    Line("  Low:        in a low crouch, crouching, with their knees bent, creeps, crawls");
+    Line("  Quiet:      sneakily, quietly, stealthily, with quiet steps, sneaks, prowls, a thief");
+    Line("  Old:        old, elderly, like an old man");
+    Line("  Elegant:    elegantly, like a fashion model, a ballet dancer, feminine");
+    Line("  Fast:       fast, quickly, briskly, hurriedly, jogs, runs, sprints, dashes");
+    Line("  Arms:       arms crossed, arms raised, hands on hips, carrying a heavy box, holding a sword");
+    Line("  Somebody:   like a zombie, like a gorilla, like a soldier, marches");
+    Line("  Gait:       skips, lunges, tiptoes, stomping, stumbles, staggers, clumsily");
+    Line("  Lean:       leaning forward, leaning back, hunched over");
+    Line("  A little:   angrily, happily, fearfully, drunkenly, with a limp");
+    Line("These did nothing that could be told from chance: intentionally, naturally, smoothly, casually,");
+    Line("calmly, gracefully, confidently, relaxed, slowly, tiredly, with small, short or light steps,");
+    Line("with a straight back, strolls, saunters, ambles.");
+    Line("Words that mean the same give the same movement: saying it twice adds nothing.");
+    Line("A word the model does not know is not passed over. It can add a gesture of its own, so leave out");
+    Line("what does no work. Here the path sets speed and direction, and words about speed mostly lose to it.");
+}
 
 // The adapter DirectML was asked to run on.
 std::string AdapterName(int index) {
@@ -1398,10 +1437,70 @@ void HotkeyRow() {
     }
 }
 
+// Every setting the Settings page changes, as the INI holds it.
+std::vector<std::pair<const wchar_t*, std::string>> SettingsText() {
+    const auto& s = g_settings;
+    auto number = [](float v, int digits) { return std::format("{:.{}f}", v, digits); };
+    return {
+        {L"Enabled", s.enabled ? "1" : "0"},
+        {L"OnlyWalkMode", s.walkOnly ? "1" : "0"},
+        {L"UseVanillaIdle", s.vanillaIdle ? "1" : "0"},
+        {L"Hotkey", std::to_string(s.hotkey)},
+        {L"ForwardSpeed", number(s.tuning.forwardSpeed, 2)},
+        {L"BackSpeed", number(s.tuning.backSpeed, 2)},
+        {L"StrafeSpeed", number(s.tuning.strafeSpeed, 2)},
+        {L"StandSeconds", number(s.tuning.standSeconds, 0)},
+        {L"RunSpeed", number(s.runSpeed, 2)},
+        {L"Sneaking", s.sneak ? "1" : "0"},
+        {L"SneakLower", s.sneakLower ? "1" : "0"},
+        {L"SneakSpeed", number(s.sneakSpeed, 2)},
+        {L"SneakRunSpeed", number(s.sneakRunSpeed, 2)},
+        {L"SpeedUpHalflife", number(s.tuning.accelHalflife, 2)},
+        {L"SlowDownHalflife", number(s.tuning.decelHalflife, 2)},
+        {L"TurnHalflife", number(s.tuning.turnHalflife, 2)},
+        {L"TextGuidance", number(s.tuning.textGuidance, 1)},
+        {L"PathGuidance", number(s.tuning.pathGuidance, 1)},
+        {L"KeepAhead", number(s.tuning.keepAhead, 2)},
+        {L"StairsFrom", number(s.tuning.stairsAt, 2)},
+        {L"HoldSeconds", number(s.tuning.anchorSeconds, 1)},
+        {L"HoldEvery", number(s.tuning.anchorEvery, 0)},
+        {L"HoldGuidance", number(s.tuning.anchorGuidance, 1)},
+        {L"RunSentenceFrom", number(s.tuning.runAt, 1)},
+        {L"BackLean", number(s.posture.lean, 1)},
+        {L"ShoulderTurn", number(s.posture.shoulderTurn, 1)},
+        {L"ShoulderTilt", number(s.posture.shoulderTilt, 1)},
+        {L"SlopeEffort", number(s.posture.slope, 2)},
+        {L"LegsApart", number(s.posture.legsApart, 3)},
+        {L"RunArmBend", number(s.posture.runArms, 2)},
+        {L"SneakArmBend", number(s.posture.sneakArms, 2)},
+        {L"SneakDepth", number(s.posture.crouchDepth, 2)},
+        {L"SneakLean", number(s.posture.crouchLean, 0)},
+        {L"DriveCapsule", s.driveCapsule ? "1" : "0"},
+        {L"FaceTravel", s.tuning.faceTravel ? "1" : "0"},
+        {L"KeepNativeHead", s.keepNativeHead ? "1" : "0"},
+        {L"FootRaycasts", s.footRays ? "1" : "0"},
+        {L"GroundAdapt", number(s.ground, 2)},
+        {L"BlendSeconds", number(s.blendSeconds, 2)},
+    };
+}
+
+// Keeps the settings as they are changed: whatever differs from what was last
+// written goes to the INI, once the mouse has let go of a slider.
+void KeepSettings() {
+    static std::vector<std::pair<const wchar_t*, std::string>> kept;
+    if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) return;
+    auto now = SettingsText();
+    // The first look is what the INI gave: nothing to write.
+    if (!kept.empty())
+        for (size_t i = 0; i < now.size(); ++i)
+            if (now[i].second != kept[i].second) WriteSetting(now[i].first, now[i].second);
+    kept = std::move(now);
+}
+
 void __stdcall RenderSettings() {
     auto& s = g_settings;
-    MasterSwitch("Mod enabled (off: the body is the game's own everywhere; kept at once)");
-    Line("Everything below applies at once. Save to keep it for the next launch.");
+    MasterSwitch("Mod enabled (off: the body is the game's own everywhere)");
+    Line("Everything below applies at once and is kept in BettererWalkAndRun.ini as it is changed.");
     g_gui.separatorText("Betterer Walk and Run");
     g_gui.checkbox("Use vanilla idle animations", &s.vanillaIdle);
     if (s.vanillaIdle || s.walkOnly)
@@ -1459,53 +1558,7 @@ void __stdcall RenderSettings() {
     g_gui.sliderFloat("Feet and hips follow slopes and stairs (0 off)", &s.ground, 0.0f, 1.5f, "%.2f", 0);
     g_gui.sliderFloat("Blend to and from the game's animation (s)", &s.blendSeconds, 0.05f, 1.0f, "%.2f", 0);
 
-    if (g_gui.button("Save to BettererWalkAndRun.ini", {})) {
-        auto number = [](float v, int digits) { return std::format("{:.{}f}", v, digits); };
-        WriteSetting(L"Enabled", s.enabled ? "1" : "0");
-        WriteSetting(L"OnlyWalkMode", s.walkOnly ? "1" : "0");
-        WriteSetting(L"UseVanillaIdle", s.vanillaIdle ? "1" : "0");
-        WriteSetting(L"Hotkey", std::to_string(s.hotkey));
-        WriteSetting(L"ForwardSpeed", number(s.tuning.forwardSpeed, 2));
-        WriteSetting(L"BackSpeed", number(s.tuning.backSpeed, 2));
-        WriteSetting(L"StrafeSpeed", number(s.tuning.strafeSpeed, 2));
-        WriteSetting(L"StandSeconds", number(s.tuning.standSeconds, 0));
-        WriteSetting(L"RunSpeed", number(s.runSpeed, 2));
-        WriteSetting(L"Sneaking", s.sneak ? "1" : "0");
-        WriteSetting(L"SneakLower", s.sneakLower ? "1" : "0");
-        WriteSetting(L"SneakSpeed", number(s.sneakSpeed, 2));
-        WriteSetting(L"SneakRunSpeed", number(s.sneakRunSpeed, 2));
-        WriteSetting(L"SpeedUpHalflife", number(s.tuning.accelHalflife, 2));
-        WriteSetting(L"SlowDownHalflife", number(s.tuning.decelHalflife, 2));
-        WriteSetting(L"TurnHalflife", number(s.tuning.turnHalflife, 2));
-        WriteSetting(L"TextGuidance", number(s.tuning.textGuidance, 1));
-        WriteSetting(L"PathGuidance", number(s.tuning.pathGuidance, 1));
-        WriteSetting(L"KeepAhead", number(s.tuning.keepAhead, 2));
-        WriteSetting(L"StairsFrom", number(s.tuning.stairsAt, 2));
-        WriteSetting(L"HoldSeconds", number(s.tuning.anchorSeconds, 1));
-        WriteSetting(L"HoldEvery", number(s.tuning.anchorEvery, 0));
-        WriteSetting(L"HoldGuidance", number(s.tuning.anchorGuidance, 1));
-        WriteSetting(L"RunSentenceFrom", number(s.tuning.runAt, 1));
-        WriteSetting(L"BackLean", number(s.posture.lean, 1));
-        WriteSetting(L"ShoulderTurn", number(s.posture.shoulderTurn, 1));
-        WriteSetting(L"ShoulderTilt", number(s.posture.shoulderTilt, 1));
-        WriteSetting(L"SlopeEffort", number(s.posture.slope, 2));
-        WriteSetting(L"LegsApart", number(s.posture.legsApart, 3));
-        WriteSetting(L"RunArmBend", number(s.posture.runArms, 2));
-        WriteSetting(L"SneakArmBend", number(s.posture.sneakArms, 2));
-        WriteSetting(L"SneakDepth", number(s.posture.crouchDepth, 2));
-        WriteSetting(L"SneakLean", number(s.posture.crouchLean, 0));
-        WriteSetting(L"DriveCapsule", s.driveCapsule ? "1" : "0");
-        WriteSetting(L"FaceTravel", s.tuning.faceTravel ? "1" : "0");
-        WriteSetting(L"KeepNativeHead", s.keepNativeHead ? "1" : "0");
-        WriteSetting(L"FootRaycasts", s.footRays ? "1" : "0");
-        WriteSetting(L"GroundAdapt", number(s.ground, 2));
-        WriteSetting(L"BlendSeconds", number(s.blendSeconds, 2));
-        g_saved = "Saved.";
-    }
-    if (!g_saved.empty()) {
-        g_gui.sameLine(0, -1);
-        Line(g_saved);
-    }
+    KeepSettings();
     g_gui.separatorText("Set in the INI, applied at launch");
     Line(std::format("UseDirectML={}  Adapter={}  AllowCpuFallback={}  CpuThreads={}  BakePrompts={}  BakeThreads={}  Hotkey={}",
                      s.useDirectML ? 1 : 0, s.adapter, s.allowCpu ? 1 : 0, s.cpuThreads, s.bakePrompts ? 1 : 0, s.bakeThreads, s.hotkey));
@@ -1529,11 +1582,12 @@ void __stdcall RenderPrompts() {
     auto* baker = g_baker.load();
     const bool canBake = baker && baker->available();
     Line("Every kind of movement is generated under a sentence.");
+    PromptTips();
     // The sentences can be changed only where a new one can be made use of:
-    // with the text encoder, an optional download of its own, installed.
+    // with a text encoder there, the small one the mod comes with or the big one.
     if (!canBake) {
-        Line("These are the sentences in use. To change them, install the optional Betterer Walk and Run Text Encoder");
-        Line("next to this mod; this page then lets each be edited.");
+        Line("These are the sentences in use. They can be edited here when the text encoder is in place:");
+        Line("SKSE/Plugins/BettererWalkAndRun/text_small, which the mod comes with.");
         if (baker && !g_settings.bakePrompts) Line("(The text encoder is switched off: BakePrompts=0 in BettererWalkAndRun.ini.)");
         else if (!baker) Line("(The text encoder is looked for once the model has started.)");
         const char* heading = "";
@@ -1546,11 +1600,18 @@ void __stdcall RenderPrompts() {
         filled = false;  // read afresh if the encoder turns up
         return;
     }
-    Line("Describe a person and what they do, as in \"a person walks forward with a relaxed, graceful stride\".");
-    Line(std::format("Text encoder (CPU, {} threads): {}; {} waiting", g_settings.bakeThreads, baker->status(), g_bank.pendingCount()));
+    Line("A sentence is used once it has been baked: edit, then press Bake. What is baked is kept for the next launch.");
+    Line("Describe a person and what they do, as in \"a person walks forward while leaning back, with their arms crossed\".");
+    Line(std::format("Text encoder ({}, CPU, {} threads): {}; {} waiting", g_smallEncoder ? "small" : "LLM2Vec", g_settings.bakeThreads, baker->status(), g_bank.pendingCount()));
     BakingProgress();
     if (!g_gui.inputText) Line("This version of SKSE Menu Framework has no text box: edit [Prompts] in BettererWalkAndRun.ini instead.");
-    if (g_gui.button("Use these sentences", {})) {
+    auto keep = [] {
+        for (int k = 0; k < kKinds; ++k) {
+            const Kind kind = static_cast<Kind>(k);
+            WritePrivateProfileStringW(L"Prompts", Widen(kindInfo(kind).key).c_str(), Widen(g_bank.text(kind)).c_str(), g_ini.c_str());
+        }
+    };
+    if (g_gui.button("Bake these sentences", {})) {
         int changed = 0;
         for (int k = 0; k < kKinds; ++k) {
             const Kind kind = static_cast<Kind>(k);
@@ -1561,21 +1622,15 @@ void __stdcall RenderPrompts() {
         }
         if (baker) baker->wake();
         fill();
-        note = std::format("{} changed; {} to bake{}", changed, g_bank.pendingCount(), " (in the background, some seconds each)");
-    }
-    g_gui.sameLine(0, -1);
-    if (g_gui.button("Save to BettererWalkAndRun.ini##prompts", {})) {
-        for (int k = 0; k < kKinds; ++k) {
-            const Kind kind = static_cast<Kind>(k);
-            WritePrivateProfileStringW(L"Prompts", Widen(kindInfo(kind).key).c_str(), Widen(g_bank.text(kind)).c_str(), g_ini.c_str());
-        }
-        note = "Saved the sentences in use.";
+        if (changed) keep();
+        note = std::format("{} changed and kept in BettererWalkAndRun.ini; {} to bake, in the background", changed, g_bank.pendingCount());
     }
     g_gui.sameLine(0, -1);
     if (g_gui.button("Back to the mod's own sentences", {})) {
         for (int k = 0; k < kKinds; ++k) g_bank.setText(static_cast<Kind>(k), kindInfo(static_cast<Kind>(k)).prompt);
         if (baker) baker->wake();
         fill();
+        keep();
         note = "The mod's own sentences are in use.";
     }
     if (!note.empty()) Line(note);
@@ -1621,6 +1676,7 @@ void RegisterMenu() {
     g_gui.inputText = reinterpret_cast<decltype(g_gui.inputText)>(GetProcAddress(framework, "igInputText"));
     g_gui.progressBar = reinterpret_cast<decltype(g_gui.progressBar)>(GetProcAddress(framework, "igProgressBar"));
     g_gui.textColored = reinterpret_cast<decltype(g_gui.textColored)>(GetProcAddress(framework, "igTextColored"));
+    g_gui.collapsingHeader = reinterpret_cast<decltype(g_gui.collapsingHeader)>(GetProcAddress(framework, "igCollapsingHeader_TreeNodeFlags"));
     g_device = AdapterName(g_settings.adapter);
     g_gui.addSectionItem("Betterer Walk and Run/Status", RenderStatus);
     g_gui.addSectionItem("Betterer Walk and Run/Settings", RenderSettings);

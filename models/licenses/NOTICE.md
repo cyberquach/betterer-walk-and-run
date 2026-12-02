@@ -18,9 +18,16 @@ CommonLibSSE-NG.
   the source revision are recorded in ardy_manifest.json.
 - The sentence embeddings in prompts/ are outputs of ARDY's text encoder
   (LLM2Vec on Meta Llama 3 8B Instruct). The encoder itself
-  (text_encoder/llm2vec.onnx) is not part of the standard package; where it is
-  installed, Meta Llama 3 is under the Meta Llama 3 Community License and the
-  McGill-NLP LLM2Vec adapters under MIT. "Built with Meta Llama 3".
+  (text_encoder/llm2vec.onnx) is not distributed with the mod; Meta Llama 3
+  is under the Meta Llama 3 Community License and the McGill-NLP LLM2Vec
+  adapters under MIT. "Built with Meta Llama 3".
+- The small text encoder in text_small/ (text_small.onnx) is a new, much
+  smaller network trained by this project (tools/distill) to reproduce that
+  encoder's outputs as ARDY reads them. It is derived from Meta Llama 3: its
+  token table is a learned projection of Llama 3's input embeddings, it was
+  trained on the outputs of LLM2Vec on Llama 3, and tokenizer.bin is Llama 3's
+  vocabulary and merges. Meta Llama 3 Community License; the McGill-NLP
+  LLM2Vec adapters are MIT. "Built with Meta Llama 3".
 - NVIDIA MotionBricks (MotionBricks-LICENSE, MotionBricks-Model-NOTICE.md): the
   generator this mod used before ARDY. Its files remain in the source tree but
   are no longer built or shipped.

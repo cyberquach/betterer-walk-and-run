@@ -8,26 +8,29 @@
 namespace iw {
 namespace {
 // The model was trained on descriptions that begin "A person" and say one
-// or two things at a middling level of detail.
+// or two things at a middling level of detail. Every word here is one the
+// model was seen to answer to: measured on walking forward, most words of
+// manner (intentionally, gracefully, slowly, with small steps) move nothing,
+// and the settings page lists the ones that do.
 constexpr KindInfo kInfo[kKinds] = {
     {"Stand", "Standing", "A person comes to a natural stop and stands comfortably, breathing softly and subtly shifting their weight."},
     {"Turn", "Turning on the spot", "A person turns in place with small balanced steps, shifting weight between their feet, then stands comfortably."},
-    {"Walk", "Walking forward", "A person walks forwards intentionally slightly leaning forwards."},
-    {"WalkBack", "Walking backward", "A person walks backward carefully with small steps."},
+    {"Walk", "Walking forward", "A person walks forwards slightly leaning forwards."},
+    {"WalkBack", "Walking backward", "A person walks backward carefully."},
     {"WalkLeft", "Stepping left", "A person steps sideways to their left while facing forward."},
     {"WalkRight", "Stepping right", "A person steps sideways to their right while facing forward."},
     {"StairsUp", "Walking up stairs", "A person walks up a flight of stairs."},
     {"StairsDown", "Walking down stairs", "A person walks down a flight of stairs."},
     {"Run", "Running forward", "A person jogs forward."},
-    {"RunBack", "Running backward", "A person moves backward quickly with short, light steps."},
+    {"RunBack", "Running backward", "A person moves backward quickly."},
     {"RunLeft", "Running left", "A person shuffles quickly sideways to their left while facing forward."},
     {"RunRight", "Running right", "A person shuffles quickly sideways to their right while facing forward."},
     {"SneakStand", "Sneaking: still", "A person crouches low and still with their knees bent, watching ahead."},
     {"SneakTurn", "Sneaking: turning", "A person crouched low turns on the spot with small quiet steps."},
-    {"Sneak", "Sneaking forward", "A person sneaks forward in a low crouch with slow, careful, quiet steps."},
-    {"SneakBack", "Sneaking backward", "A person in a low crouch creeps backward with slow, careful steps."},
-    {"SneakLeft", "Sneaking left", "A person in a low crouch creeps sideways to their left with careful steps."},
-    {"SneakRight", "Sneaking right", "A person in a low crouch creeps sideways to their right with careful steps."},
+    {"Sneak", "Sneaking forward", "A person sneaks forward in a low crouch with quiet steps."},
+    {"SneakBack", "Sneaking backward", "A person in a low crouch creeps backward with quiet steps."},
+    {"SneakLeft", "Sneaking left", "A person in a low crouch creeps sideways to their left with quiet steps."},
+    {"SneakRight", "Sneaking right", "A person in a low crouch creeps sideways to their right with quiet steps."},
     {"SneakRun", "Sneaking fast", "A person hurries forward in a low crouch with quick, quiet steps."},
 };
 
@@ -218,6 +221,20 @@ void PromptBank::store(const std::string& text, const std::vector<float>& embedd
         if (slots_[i].state == State::Missing) resolve(&slots_[i], static_cast<Kind>(i));
 }
 
+EncoderFiles findTextEncoder(const std::filesystem::path& directory) {
+    std::error_code ignored;
+    EncoderFiles files;
+    for (const bool compact : {false, true}) {
+        const auto folder = directory / (compact ? "text_small" : "text_encoder");
+        files.model = folder / (compact ? "text_small.onnx" : "llm2vec.onnx");
+        files.tokenizer = folder / "tokenizer.bin";
+        files.compact = compact;
+        files.found = std::filesystem::exists(files.model, ignored) && std::filesystem::exists(files.tokenizer, ignored);
+        if (files.found) break;
+    }
+    return files;
+}
+
 Baker::Baker(Options options, PromptBank* bank, Log log)
     : options_(std::move(options)), bank_(bank), log_(std::move(log)), thread_([this] { run(); }) {}
 
@@ -272,7 +289,7 @@ void Baker::run() {
     std::string error;
     std::error_code ignored;
     if (!std::filesystem::exists(options_.model, ignored)) {
-        say("the text encoder is not installed: new sentences have to be baked with tools/bake_prompts.py", true);
+        say("the text encoder was not found: new sentences have to be baked with tools/bake_prompts.py", true);
         return;
     }
     if (!tokenizer.load(options_.tokenizer, &error)) {

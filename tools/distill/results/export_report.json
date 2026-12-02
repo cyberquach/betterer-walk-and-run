@@ -1,0 +1,49 @@
+{
+ "size_mb": 28.89,
+ "parameters": 21405952,
+ "config": {
+  "rows": 49304,
+  "table_dim": 4096,
+  "emb": 256,
+  "d": 256,
+  "layers": 6,
+  "heads": 4,
+  "ff": 1024,
+  "rank": 512,
+  "out": 4096,
+  "hidden": 0
+ },
+ "ms_per_sentence_1t": 2.526,
+ "load_ms_1t": 34.9,
+ "ms_per_sentence_4t": 1.376,
+ "load_ms_4t": 34.6,
+ "graph_vs_pytorch_rel_l2_projected": 0.00377217941042347,
+ "heldout_sentences": {
+  "n": 3000,
+  "r2": 0.9306,
+  "r2_median": 0.9466,
+  "r2_p10": 0.8495,
+  "cos_mean": 0.9617
+ },
+ "heldout_words": {
+  "n": 1183,
+  "r2": 0.956,
+  "r2_median": 0.9586,
+  "r2_p10": 0.9347,
+  "cos_mean": 0.9776
+ },
+ "heldout_dict": {
+  "n": 1000,
+  "r2": 0.8199,
+  "r2_median": 0.86,
+  "r2_p10": 0.6693,
+  "cos_mean": 0.9093
+ },
+ "probes": {
+  "n": 226,
+  "r2": 0.9732,
+  "r2_median": 0.9833,
+  "r2_p10": 0.9708,
+  "cos_mean": 0.9845
+ }
+}

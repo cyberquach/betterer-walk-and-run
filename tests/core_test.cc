@@ -494,8 +494,11 @@ static int bake(const char* encoderDir, const char* library, const char* outDir,
     const int wanted = bank.pendingCount();
     std::printf("%d sentences to bake\n", wanted);
     Baker::Options options;
-    options.model = std::filesystem::path(encoderDir) / "llm2vec.onnx";
-    options.tokenizer = std::filesystem::path(encoderDir) / "tokenizer.bin";
+    // The folder of either encoder: the big one's llm2vec.onnx or the small one's text_small.onnx.
+    const std::filesystem::path given(encoderDir);
+    const bool compact = !std::filesystem::exists(given / "llm2vec.onnx");
+    options.model = given / (compact ? "text_small.onnx" : "llm2vec.onnx");
+    options.tokenizer = given / "tokenizer.bin";
     options.library = library;
     options.cpuThreads = threads;
     Baker baker(options, &bank, [](const std::string& text) { std::printf("%s\n", text.c_str()), std::fflush(stdout); });

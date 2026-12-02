@@ -3,17 +3,15 @@
 
   tools/build_plugin.py            compile and link build/win/BettererWalkAndRun.dll
   tools/build_plugin.py package    also write dist/BettererWalkAndRun-<version>.zip
-                                   and dist/BettererWalkAndRun-TextEncoder.zip
 
 IW_DEPS points at a directory holding `commonlib/{prebuilt,support,fmt,msvc}`
 and `dml/` (the onnxruntime DirectML and DirectML NuGet packages). The package
 needs NVIDIA's ARDY graphs in models/ (ardy_history.onnx, ardy_step.onnx,
 ardy_decode.onnx, ardy_contract.bin) and the baked sentences in models/prompts.
-The text encoder (models/text_encoder/llm2vec.onnx and its .data, made by
-tools/export_text_encoder.py) is several gigabytes and optional: it goes in an
-archive of its own, installed next to the mod, and is what lets sentences be
-changed in game. That archive is written again only when the encoder's files
-are newer than it; IW_TEXT_ENCODER=0 leaves it alone.
+The small text encoder (models/text_small, made by tools/distill) goes in the
+package and is what lets sentences be changed in game. The encoder it was
+distilled from (models/text_encoder, made by tools/export_text_encoder.py) is
+several gigabytes and is not packaged at all.
 """
 import concurrent.futures
 import os
@@ -121,8 +119,16 @@ def package():
     shutil.copy2(ROOT / 'dist-files' / (NAME + '.ini'), plugins)
     for name in MODEL_FILES:
         shutil.copy2(ROOT / 'models' / name, assets)
-    # The sentences baked beforehand. The text encoder is another archive.
+    # The sentences baked beforehand, and the small text encoder for new ones.
     shutil.copytree(ROOT / 'models/prompts', assets / 'prompts')
+    small = ROOT / 'models/text_small'
+    if all((small / name).exists() for name in SMALL_ENCODER_FILES):
+        (assets / 'text_small').mkdir()
+        for name in SMALL_ENCODER_FILES:
+            shutil.copy2(small / name, assets / 'text_small')
+    else:
+        print('note: models/text_small is not built (tools/distill): sentences can then be changed in game '
+              'only by baking them off line (tools/bake_prompts.py)')
     shutil.copytree(ROOT / 'models/licenses', assets / 'licenses')
     native = ORT / 'runtimes/win-x64/native'
     for dll in (native / 'onnxruntime.dll', native / 'onnxruntime_providers_shared.dll', DML):
@@ -133,7 +139,6 @@ def package():
     out = ROOT / 'dist' / f'{NAME}-{label}.zip'
     write_archive(out, stage)
     print(out)
-    package_encoder()
 
 
 def write_archive(out, stage):
@@ -146,34 +151,7 @@ def write_archive(out, stage):
                 archive.write(path, path.relative_to(stage).as_posix(), zipfile.ZIP_STORED if stored else None)
 
 
-ENCODER_FILES = ('llm2vec.onnx', 'llm2vec.onnx.data', 'tokenizer.bin')
-
-
-def package_encoder():
-    """The optional text encoder, as a mod of its own: the same folders, so a
-    mod manager lays it over the main mod."""
-    source = ROOT / 'models/text_encoder'
-    files = [source / name for name in ENCODER_FILES] + [ROOT / 'dist-files/README-TextEncoder.txt']
-    out = ROOT / 'dist' / f'{NAME}-TextEncoder.zip'
-    if os.environ.get('IW_TEXT_ENCODER') == '0' or not all(f.exists() for f in files[:3]):
-        return
-    if out.exists() and out.stat().st_mtime >= max(f.stat().st_mtime for f in files):
-        print(f'{out} (unchanged)')
-        return
-    stage = ROOT / 'build/package-encoder'
-    shutil.rmtree(stage, ignore_errors=True)
-    encoder = stage / 'SKSE/Plugins' / NAME / 'text_encoder'
-    encoder.mkdir(parents=True)
-    for name in ENCODER_FILES:
-        # Linked, not copied: nine gigabytes.
-        try:
-            os.link(source / name, encoder / name)
-        except OSError:
-            shutil.copy2(source / name, encoder / name)
-    shutil.copy2(ROOT / 'dist-files/README-TextEncoder.txt', stage / 'README-TextEncoder.txt')
-    write_archive(out, stage)
-    shutil.rmtree(stage, ignore_errors=True)
-    print(out)
+SMALL_ENCODER_FILES = ('text_small.onnx', 'tokenizer.bin')
 
 
 if __name__ == '__main__':

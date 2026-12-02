@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Bake ARDY text embeddings offline with the shipped ONNX text encoder.
+"""Bake ARDY text embeddings offline with a shipped ONNX text encoder.
 
     python tools/bake_prompts.py models/text_encoder out_dir "A person walks forward." ...
-    python tools/bake_prompts.py models/text_encoder out_dir --file prompts.txt
+    python tools/bake_prompts.py models/text_small out_dir --file prompts.txt
+
+The directory holds tokenizer.bin and one encoder: llm2vec.onnx, the encoder ARDY was trained with
+(9 GB, seconds a sentence), or text_small.onnx, the small one distilled from it for ARDY alone
+(tools/distill; milliseconds a sentence).  Both take the same inputs and give the same kind of vector.
 
 Each prompt becomes `<out_dir>/<sha256 of the UTF-8 prompt>.bin`: 4096 raw little-endian float32, the
 vector ARDY's denoiser is conditioned on.  This is the offline twin of what the plugin does in game, and
-it deliberately uses nothing the plugin does not have: `tokenizer.bin` and `llm2vec.onnx`, numpy and
+it deliberately uses nothing the plugin does not have: `tokenizer.bin` and the encoder's graph, numpy and
 onnxruntime.  `Tokenizer` below is therefore also the reference implementation for the C++ tokenizer;
 `tools/export_text_encoder.py` checks it against the real LLM2Vec/Hugging Face pipeline on every test
 prompt it writes.
@@ -259,19 +263,25 @@ class Tokenizer:
         return ids, mask
 
 
-class Encoder:
-    """tokenizer.bin + llm2vec.onnx: prompt in, [4096] float32 out."""
+MODELS = ("llm2vec.onnx", "text_small.onnx")  # in the order they are preferred
 
-    def __init__(self, model_dir, threads: int = 0):
+
+class Encoder:
+    """tokenizer.bin + an encoder graph: prompt in, [4096] float32 out."""
+
+    def __init__(self, model_dir, threads: int = 0, model: str | None = None):
         import onnxruntime as ort
 
         model_dir = Path(model_dir)
+        if model is None:
+            model = next((name for name in MODELS if (model_dir / name).exists()), MODELS[0])
+        self.model = model
         self.tokenizer = Tokenizer(model_dir / "tokenizer.bin")
         options = ort.SessionOptions()
         if threads > 0:
             options.intra_op_num_threads = threads
         self.session = ort.InferenceSession(
-            str(model_dir / "llm2vec.onnx"), options, providers=["CPUExecutionProvider"]
+            str(model_dir / model), options, providers=["CPUExecutionProvider"]
         )
 
     def __call__(self, prompt: str) -> np.ndarray:
@@ -289,7 +299,8 @@ def prompt_key(prompt: str) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("model_dir", type=Path, help="directory holding llm2vec.onnx and tokenizer.bin")
+    ap.add_argument("model_dir", type=Path, help="directory holding tokenizer.bin and llm2vec.onnx or text_small.onnx")
+    ap.add_argument("--model", help="the encoder's file name in model_dir, when it holds more than one")
     ap.add_argument("out_dir", type=Path, help="where the <sha256>.bin files go")
     ap.add_argument("prompts", nargs="*", help="prompts to bake")
     ap.add_argument("--file", type=Path, help="text file with one prompt per line (blank lines skipped)")
@@ -311,7 +322,7 @@ def main(argv=None) -> int:
             print(f"have   {path.name}  {prompt!r}")
             continue
         if encoder is None:
-            encoder = Encoder(args.model_dir, args.threads)
+            encoder = Encoder(args.model_dir, args.threads, args.model)
         vec = encoder(prompt)
         if vec.ndim != 1 or not np.isfinite(vec).all():
             print(f"bad embedding for {prompt!r}: shape {vec.shape}", file=sys.stderr)
