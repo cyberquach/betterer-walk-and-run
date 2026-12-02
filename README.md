@@ -89,7 +89,18 @@ Or `./release.sh` for `dist/BettererWalkAndRun-<version>.zip`.
 
 ## Licence
 
-GPL-3.0-or-later (it links CommonLibSSE-NG). ARDY's source is Apache-2.0; its
+Copyright (C) 2026 cyberquach.
+
+Betterer Walk and Run is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. It is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. The licence's full text is in `LICENSE`.
+Copies and works made from this one must keep this notice and its attribution
+to cyberquach.
+
+It links CommonLibSSE-NG, which is under the same licence. ARDY's source is Apache-2.0; its
 weights are licensed by NVIDIA under the NVIDIA Open Model Agreement and are
 not in this repository. See
 `models/licenses`.

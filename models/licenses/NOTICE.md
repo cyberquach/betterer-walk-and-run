@@ -1,7 +1,10 @@
 # Third-party notices
 
-Betterer Walk and Run source: GPL-3.0-or-later (GPL-3.0.txt), because it links
-CommonLibSSE-NG.
+Betterer Walk and Run: Copyright (C) 2026 cyberquach. GNU General Public
+License, version 3 or (at your option) any later version (GPL-3.0.txt), which
+is also the licence of CommonLibSSE-NG, which it links. It comes with no
+warranty. Copies and works made from it must keep this notice and its
+attribution to cyberquach.
 
 - CommonLibSSE-NG 15.4.0, GPL-3.0-or-later, statically linked:
   https://github.com/alandtse/CommonLibSSE-NG/tree/adebc31dcfa65077594526e36373bbc4d8a474b4

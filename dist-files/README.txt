@@ -35,4 +35,6 @@ keeps the sentence it had. Settings changed in game are kept as they are
 changed.
 
 The log is Documents/My Games/Skyrim Special Edition/SKSE/BettererWalkAndRun.log.
+Copyright (C) 2026 cyberquach. Free software under the GNU General Public
+License, version 3 or later, with no warranty.
 Licences, including the model's, are in SKSE/Plugins/BettererWalkAndRun/licenses.
