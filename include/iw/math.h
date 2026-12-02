@@ -48,7 +48,6 @@ inline float wrapAngle(float a) {
     if (a <= 0) a += 2 * kPi;
     return a - kPi;
 }
-inline float lerpAngle(float a, float b, float t) { return a + wrapAngle(b - a) * t; }
 
 // Heading h faces (sin h, cos h) in the ground plane.
 inline Vec2 headingDir(float h) { return {std::sin(h), std::cos(h)}; }
@@ -69,13 +68,6 @@ struct Mat3 {
                 r.m[i][j] = m[i][0] * o.m[0][j] + m[i][1] * o.m[1][j] + m[i][2] * o.m[2][j];
         return r;
     }
-    Mat3 transposed() const {
-        Mat3 r;
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j) r.m[i][j] = m[j][i];
-        return r;
-    }
-    Vec3 col(int j) const { return {m[0][j], m[1][j], m[2][j]}; }
     static Mat3 fromCols(Vec3 a, Vec3 b, Vec3 c) {
         Mat3 r;
         r.m[0][0] = a.x; r.m[1][0] = a.y; r.m[2][0] = a.z;
@@ -212,11 +204,6 @@ inline void springTo(float* x, float* v, float goal, float halflife, float dt) {
     const float j0 = *x - goal, j1 = *v + j0 * y, e = std::exp(-y * dt);
     *x = e * (j0 + j1 * dt) + goal;
     *v = e * (*v - j1 * y * dt);
-}
-
-inline float smoothstep(float t) {
-    t = std::clamp(t, 0.0f, 1.0f);
-    return t * t * (3 - 2 * t);
 }
 
 }  // namespace iw

@@ -37,9 +37,7 @@ AGILITY = DEPS / 'dml/microsoft.direct3d.d3d12/build/native/bin/x64/D3D12Core.dl
 AGILITY_SHA256 = 'eddf4cff4eda8162624b88694ad2adf4b09bc5aee6339191f39adf8ae48b41e7'
 BUILD = ROOT / 'build/win'
 NAME = 'BettererWalkAndRun'
-# The MotionBricks generator this mod used before ARDY is no longer built.
-RETIRED = {'soma.cc', 'model.cc', 'targets.cc'}
-SOURCES = sorted(p for p in (ROOT / 'src').rglob('*.cc') if p.name not in RETIRED)
+SOURCES = sorted((ROOT / 'src').rglob('*.cc'))
 LIBRARIES = ['CommonLibSSE.lib', 'openvr_api.lib', 'spdlog.lib', 'DirectXTK.lib',
              'advapi32.lib', 'bcrypt.lib', 'D3D11.lib', 'd3dcompiler.lib', 'dbghelp.lib',
              'DXGI.lib', 'delayimp.lib', 'ole32.lib', 'version.lib', 'user32.lib', 'shell32.lib', 'uuid.lib']

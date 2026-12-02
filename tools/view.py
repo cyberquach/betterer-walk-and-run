@@ -12,24 +12,28 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-PARENTS = [-1, 0, 1, 2, 3, 4, 5, 6, 6, 6, 3, 10, 11, 12, 13, 13, 3, 16, 17, 18, 19, 19, 0, 22, 23, 24, 0, 26, 27, 28]
-LEFT = set(range(10, 16)) | set(range(22, 26))
-RIGHT = set(range(16, 22)) | set(range(26, 30))
+# ARDY's Core skeleton (include/iw/skeleton_data.h): 27 joints.
+PARENTS = [-1, 0, 1, 2, 3, 4, 5, 4, 7, 8, 9, 10, 10, 4, 13, 14, 15, 16, 16, 0, 19, 20, 21, 0, 23, 24, 25]
+JOINTS = len(PARENTS)
+RIGHT = set(range(7, 13)) | set(range(19, 23))
+LEFT = set(range(13, 19)) | set(range(23, 27))
+RIGHT_LEG, LEFT_LEG = 19, 23
 
 
 def load(path):
-    data = np.fromfile(path, np.float32).reshape(-1, 8 + 180)
-    return data[:, :8], data[:, 8:98].reshape(-1, 30, 3), data[:, 98:].reshape(-1, 30, 3)
+    n = JOINTS * 3
+    data = np.fromfile(path, np.float32).reshape(-1, 8 + 2 * n)
+    return data[:, :8], data[:, 8:8 + n].reshape(-1, JOINTS, 3), data[:, 8 + n:].reshape(-1, JOINTS, 3)
 
 
 def heading(p):
-    across = p[26] - p[22]
+    across = p[RIGHT_LEG] - p[LEFT_LEG]
     return np.arctan2(-across[2], across[0]) + np.pi  # forward = up x across
 
 
 def local(p):
     """Positions about the hips' ground point, turned to face +Z."""
-    h = np.arctan2(*np.cross([0, 1, 0], [p[26, 0] - p[22, 0], 0, p[26, 2] - p[22, 2]])[[0, 2]])
+    h = np.arctan2(*np.cross([0, 1, 0], [p[RIGHT_LEG, 0] - p[LEFT_LEG, 0], 0, p[RIGHT_LEG, 2] - p[LEFT_LEG, 2]])[[0, 2]])
     c, s = np.cos(-h), np.sin(-h)
     q = p - [p[0, 0], 0, p[0, 2]]
     return np.stack([c * q[:, 0] + s * q[:, 2], q[:, 1], -s * q[:, 0] + c * q[:, 2]], 1)

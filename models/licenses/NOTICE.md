@@ -1,6 +1,6 @@
 # Third-party notices
 
-Immersive Walk source: GPL-3.0-or-later (GPL-3.0.txt), because it links
+Betterer Walk and Run source: GPL-3.0-or-later (GPL-3.0.txt), because it links
 CommonLibSSE-NG.
 
 - CommonLibSSE-NG 15.4.0, GPL-3.0-or-later, statically linked:
@@ -28,9 +28,6 @@ CommonLibSSE-NG.
   trained on the outputs of LLM2Vec on Llama 3, and tokenizer.bin is Llama 3's
   vocabulary and merges. Meta Llama 3 Community License; the McGill-NLP
   LLM2Vec adapters are MIT. "Built with Meta Llama 3".
-- NVIDIA MotionBricks (MotionBricks-LICENSE, MotionBricks-Model-NOTICE.md): the
-  generator this mod used before ARDY. Its files remain in the source tree but
-  are no longer built or shipped.
 - ONNX Runtime 1.24.4, Microsoft, MIT (ONNXRuntime-LICENSE.txt and
   ONNXRuntime-ThirdPartyNotices.txt).
 - DirectML 1.15.4, Microsoft software licence (DirectML-LICENSE.txt).

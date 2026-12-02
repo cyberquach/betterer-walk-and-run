@@ -87,13 +87,6 @@ changed in game. The big one is not packaged:
 
 Or `./release.sh` for `dist/BettererWalkAndRun-<version>.zip`.
 
-## Status
-
-The core is covered by `tests/core_test.cc`, the tokeniser by
-`tools/check_tokenizer.py` against ARDY's own token ids, and the controller by
-the simulator against the real graphs. The plugin compiles and packages; the
-ARDY version has not yet been run in the game.
-
 ## Licence
 
 GPL-3.0-or-later (it links CommonLibSSE-NG). ARDY's source is Apache-2.0; its

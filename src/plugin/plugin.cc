@@ -95,9 +95,8 @@ void LoadPrompts(PromptBank* bank) {
 void LoadSettings() {
     auto& s = g_settings;
     s.enabled = ReadInt(L"Enabled", 1) != 0;
-    // Trigger is the older setting: 0 was the walk mode alone.
     s.vanillaIdle = ReadInt(L"UseVanillaIdle", s.vanillaIdle ? 1 : 0) != 0;
-    s.walkOnly = ReadInt(L"OnlyWalkMode", ReadInt(L"Trigger", s.walkOnly ? 0 : 2) == 0 ? 1 : 0) != 0;
+    s.walkOnly = ReadInt(L"OnlyWalkMode", s.walkOnly ? 1 : 0) != 0;
     s.hotkey = static_cast<std::uint32_t>(ReadInt(L"Hotkey", static_cast<int>(s.hotkey)));
     s.driveCapsule = ReadInt(L"DriveCapsule", 1) != 0;
     s.tuning.faceTravel = ReadInt(L"FaceTravel", 1) != 0;
