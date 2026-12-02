@@ -21,10 +21,10 @@ constexpr double kRestSettled = 0.2;       // seconds the game's pose has kept t
 constexpr int kLandingHold = 10;           // frames between the poses held to after arriving
 constexpr double kUnderKept = 2.4;         // seconds of the game's poses underneath kept
 constexpr double kUnderLeast = 0.5;        // seconds of them needed to say where its animation will be
-constexpr double kYieldSettle = 0.25;      // seconds the game's own animation for the ground has played before it is planned into
-constexpr int kYieldFrames = 11;           // frames of a generation before the one that arrives in it: the model's to get there in
+constexpr double kYieldSettle = 0.05;      // seconds the game's own animation for the ground has played before it is planned into
+constexpr int kYieldFrames = 5;            // frames of a generation before the one that arrives in it: the model's to get there in
 constexpr int kYieldHold = 5;              // frames between the poses of it held to from there on
-constexpr double kYieldLongest = 1.6;      // seconds after which the body is given up to it anyway
+constexpr double kYieldLongest = 1.0;      // seconds after which the body is given up to it anyway
 constexpr float kCycleApart = 0.1f;        // metres, root mean square over the joints, within which a pose has come round again
 const char* const kYieldBusy = "the game's own stairs or slope animation is playing (OAR)";
 }  // namespace
@@ -414,7 +414,7 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
     // in the next half second. From then on it is held there.
     // The game's own animation for this ground, to arrive in while going on:
     // as it will be by then, a cycle on from where it was seen underneath,
-    // and never in the next half second. The poses after the arrival are held
+    // and never in the next quarter second. The poses after the arrival are held
     // to as well, so the body arrives moving the way that animation moves.
     const bool yield = !first && yieldable(now);
     const double cycle = yield ? cycleOf(under_) : 0;
@@ -423,7 +423,7 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
     if (!yield) {
         yieldAt_ = -1;
     } else {
-        if (yieldAt_ >= 0 && yieldedAt_ != yieldAt_ && yieldAt_ < start + 0.5) yieldAt_ = -1;
+        if (yieldAt_ >= 0 && yieldedAt_ != yieldAt_ && yieldAt_ < start + 0.25) yieldAt_ = -1;
         if (yieldAt_ < 0) yieldAt_ = start + (kYieldFrames + 1) * static_cast<double>(kDt);
         yieldFrame = static_cast<int>(std::max(std::llround((yieldAt_ - start) * kFps) - 1, 0LL));
         if (yieldFrame >= kGenerated) yieldFrame = -1;

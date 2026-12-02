@@ -854,10 +854,10 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
         if (s.oarFrom < 0) s.oarFrom = s.clock;
         s.oarSeen = s.clock;
         s.oarName = oarName;
-    } else if (s.clock - s.oarSeen > 0.4) {
+    } else if (s.clock - s.oarSeen > 0.2) {
         s.oarFrom = -1;
     }
-    s.oarYield = g_settings.oarGround && s.oarFrom >= 0 && s.clock - s.oarFrom >= 0.1;
+    s.oarYield = g_settings.oarGround && s.oarFrom >= 0 && s.clock - s.oarFrom >= 0.05;
     input.yield = s.oarYield;
     // The ground along the way the input points: stairs have their own sentences.
     if (s.move.length() > 0.1f) {

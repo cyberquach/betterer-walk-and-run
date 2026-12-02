@@ -332,12 +332,12 @@ static void yielding() {
         ++into;
         most = std::max(most, next.constraints.count());
         if (arrival < 0) arrival = next.yielding;
-        CHECK(next.yielding == arrival && next.yielding >= next.start + 0.5);
+        CHECK(next.yielding == arrival && next.yielding >= next.start + 0.25);
         CHECK(next.kind == Kind::Walk && next.landing < 0);
     }
     std::printf("yielding: handed to the game's climb %.2f s after it began (%s), %d requests into it\n", releasedAt - from, walker.lastRelease(), into);
     CHECK(into >= 1 && most >= 3 * 3 * kJoints);  // three whole poses of it were asked for
-    CHECK(releasedAt > from && releasedAt - from < 1.3 && std::fabs(releasedAt - arrival) < 2 * dt);
+    CHECK(releasedAt > from && releasedAt - from < 0.7 && std::fabs(releasedAt - arrival) < 2 * dt);
     CHECK(std::string(walker.lastRelease()).find("in its pose") != std::string::npos);
     CHECK(walker.stats().yields == 1 && retaken);
 
@@ -362,7 +362,7 @@ static void yielding() {
         flights.push_back({next, now + 0.1});
         CHECK(next.yielding < 0);
     }
-    CHECK(!blind.owning() && now - from > 1.0 && now - from < 2.0 && blind.stats().yields == 0);
+    CHECK(!blind.owning() && now - from > 0.9 && now - from < 1.3 && blind.stats().yields == 0);
 }
 
 // Out of a sprint the walk starts at the pace the game left the body at.
