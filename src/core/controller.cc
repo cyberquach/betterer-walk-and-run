@@ -496,10 +496,28 @@ bool Walker::makeRequest(double now, Request* request) {
             waiting_ = "not enough of the game's own poses recorded yet";
             return false;
         }
-        fill(now, 0, from, history.data(), true, request);
-        state_ = State::Pending;
-        pendingSince_ = now;
-        return true;
+        if (nativeVelocity().length() >= 0.3f) {
+            fill(now, 0, from, history.data(), true, request);
+            state_ = State::Pending;
+            pendingSince_ = now;
+            return true;
+        }
+        // From a stand the body is taken at once, held in the pose it stood
+        // in until the model has answered. Left to the game for that moment,
+        // it would show the game's own first step, and the game turning the
+        // character to the way of going in a frame: the generated walk would
+        // then start from a body already turned, with no turn of its own.
+        const Pose held = native_.back().second;
+        stream_ = {};
+        stream_.origin = now;
+        stream_.first = -(kHistory - 1);
+        const int ahead = static_cast<int>(std::ceil(tuning.maxLead * kFps)) + 2;
+        stream_.frames.assign(static_cast<size_t>(kHistory + ahead), Frame{held, {1, 1, 1, 1}});
+        state_ = State::Owning;
+        stoodSince_ = -1;
+        landAt_ = landedAt_ = -1;
+        ++stats_.takeovers;
+        ++splice_;
     }
     if (state_ != State::Owning || stream_.empty()) return false;
     if (now - requested_ < kMinInterval) return false;
@@ -520,7 +538,8 @@ bool Walker::makeRequest(double now, Request* request) {
               (landAt_ < 0 && landable(now));  // the game's idle has settled: the stand is generated into it
     }
     if (!due) return false;
-    const double lead = std::clamp(stats_.latency * 1.25 + 0.03, 0.05, static_cast<double>(tuning.maxLead));
+    // Before the model has answered once, its delay is taken to be a long one.
+    const double lead = std::clamp((stats_.generations ? stats_.latency : 0.3f) * 1.25 + 0.03, 0.05, static_cast<double>(tuning.maxLead));
     const long long commit = std::clamp(stream_.indexAtOrAfter(now + lead), stream_.first, stream_.last());
     for (int i = 0; i < kHistory; ++i) history[i] = stream_.at(commit - (kHistory - 1 - i)).pose;
     fill(now, commit, stream_.timeOf(commit), history.data(), false, request);

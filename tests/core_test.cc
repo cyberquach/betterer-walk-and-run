@@ -119,9 +119,11 @@ static void walking() {
     walker.setInput(input);
     walker.update(now);
     CHECK(walker.makeRequest(now, &request));
-    CHECK(request.first && request.history.size() == static_cast<size_t>(kHistory) * kFeatures);
+    CHECK(!request.first && request.history.size() == static_cast<size_t>(kHistory) * kFeatures);
     CHECK(request.kind == Kind::Walk && request.constraints.count() > 0);
-    CHECK(walker.state() == Walker::State::Pending);
+    // From a stand the body is taken at once, held as it stood until the model answers.
+    CHECK(walker.owning() && request.start > now + 0.2);
+    CHECK((walker.sample(now + 0.2).root - standPose().root).length() < 1e-4f);
     CHECK(!walker.makeRequest(now, &request) || true);
 
     // Delivered a tenth of a second on, then generated again whenever asked.
@@ -241,7 +243,8 @@ static void momentum() {
             walker.update(now);
         }
         now -= dt;
-        CHECK(walker.makeRequest(now, &request) && request.first);
+        // Out of a stand the body is held and taken at once; moving, the game's own motion is continued.
+        CHECK(walker.makeRequest(now, &request) && request.first == (pace > 0));
         // From a stand the first clip is asked for below walking speed; from a sprint, well above it.
         if (pace > 0) CHECK(request.velocity.length() > walker.tuning.forwardSpeed + 0.5f && request.velocity.z > 0);
         else CHECK(request.velocity.length() < walker.tuning.forwardSpeed);

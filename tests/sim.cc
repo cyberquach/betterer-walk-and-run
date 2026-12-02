@@ -66,6 +66,9 @@ const std::vector<Segment> kCycle = cycles(5);
 // From a stand, off the other way and to a side: a turn on the spot, then the walk.
 const std::vector<Segment> kAbout = {{"stand", 0.6f, {0, 0}, 0}, {"about", 5.0f, {0, -1}, 0}, {"stop", 3.0f, {0, 0}, 0}, {"to the left", 4.0f, {-1, 0}, 0},
                                      {"stop", 3.0f, {0, 0}, 0}, {"run about", 4.0f, {0, -1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
+// As the game does it: the character is turned to the way of going in the frame the key goes down.
+const std::vector<Segment> kSnap = {{"stand", 0.6f, {0, 0}, 0}, {"snapped about", 5.0f, {0, 1}, 180}, {"stop", 3.0f, {0, 0}, 180}, {"snapped left", 4.0f, {0, 1}, 90},
+                                    {"stop", 3.0f, {0, 0}, 90}, {"same way", 4.0f, {0, 1}, 90}, {"stop", 3.0f, {0, 0}, 90}};
 const std::vector<Segment> kForwardRun = {{"stand", 0.6f, {0, 0}, 0}, {"run forward", 14.0f, {0, 1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 const std::vector<Segment> kForward = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 12.0f, {0, 1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 // Mouse steering: the facing sweeps while walking.
@@ -219,7 +222,7 @@ int main(int argc, char** argv) {
         return std::printf("standing pose written to %s (hips %.3f m up)\n", standOut.c_str(), stand.root.y), 0;
     }
 
-    const std::vector<Segment>& segments = script == "long" ? kLong : script == "longrun" ? kLongRun : script == "sneakexit" ? kSneakExit : script == "mixed" ? kMixed : script == "about" ? kAbout : script == "cycle" ? kCycle : script == "flick" ? kFlick : script == "forward" ? kForward : script == "steer" ? kSteer : script == "veer" ? kVeer : script == "run" ? kRun : script == "forwardrun" ? kForwardRun : script == "sneak" ? kSneak : kTour;
+    const std::vector<Segment>& segments = script == "long" ? kLong : script == "longrun" ? kLongRun : script == "sneakexit" ? kSneakExit : script == "mixed" ? kMixed : script == "about" ? kAbout : script == "snap" ? kSnap : script == "cycle" ? kCycle : script == "flick" ? kFlick : script == "forward" ? kForward : script == "steer" ? kSteer : script == "veer" ? kVeer : script == "run" ? kRun : script == "forwardrun" ? kForwardRun : script == "sneak" ? kSneak : kTour;
     Walker walker;
     walker.tuning = walker0;
     // Each kind's clip, generated the first time the kind is asked for, as
