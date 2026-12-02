@@ -42,6 +42,42 @@ static float worst(const Pose& a, const Pose& b) {
     return w;
 }
 
+// Twenty poses a second are shown at sixty on a curve through them: it passes
+// through each pose, and keeps its pace across it where a blend changes it.
+static void smooth() {
+    Pose grid[6];
+    for (int i = 0; i < 6; ++i) {
+        const float x = static_cast<float>(i);
+        grid[i] = placed(standPose(), 0.02f * x * x, {0.01f * x * x, 0.1f * x});
+        grid[i].rot[kLeftArm] = (Quat::axisAngle({1, 0.3f, 0}, 0.5f * std::sin(0.9f * x)) * grid[i].rot[kLeftArm]).normalized();
+        grid[i].rot[kRightShin] = (Quat::axisAngle({0.2f, 0, 1}, 0.07f * x * x) * grid[i].rot[kRightShin]).normalized();
+    }
+    const auto curve = [&](int a, float t) { return spline(grid[a - 1], grid[a], grid[a + 1], grid[a + 2], t); };
+    float kink = 0, blendKink = 0;
+    for (int a = 1; a <= 3; ++a) {
+        CHECK(worst(curve(a, 0), grid[a]) < 1e-4f && worst(curve(a, 1), grid[a + 1]) < 1e-4f);
+        for (int k = 0; k <= 3; ++k) CHECK(finite(curve(a, static_cast<float>(k) / 3)));
+    }
+    // The pace into a pose and out of it, over a tenth of a frame each side.
+    const float h = 0.1f;
+    for (int a = 2; a <= 3; ++a) {
+        const Positions in = positionsOf(curve(a - 1, 1 - h)), at = positionsOf(grid[a]), on = positionsOf(curve(a, h));
+        const Positions blendIn = positionsOf(blend(grid[a - 1], grid[a], 1 - h)), blendOn = positionsOf(blend(grid[a], grid[a + 1], h));
+        for (int j = 0; j < kJoints; ++j) {
+            kink = std::max(kink, ((on[j] - at[j]) - (at[j] - in[j])).length() / h);
+            blendKink = std::max(blendKink, ((blendOn[j] - at[j]) - (at[j] - blendIn[j])).length() / h);
+        }
+    }
+    std::printf("shown at sixty: pace changes by %.4f m a frame across a pose, %.4f blended\n", kink, blendKink);
+    CHECK(kink < 0.25f * blendKink);
+    // A steady slide stays one: nothing is added to motion that was even already.
+    Pose line[4];
+    for (int i = 0; i < 4; ++i) line[i] = translated(standPose(), {0, 0.1f * static_cast<float>(i)});
+    CHECK(worst(spline(line[0], line[1], line[2], line[3], 1.0f / 3), translated(standPose(), {0, 0.1f + 0.1f / 3})) < 1e-5f);
+    // At the ends of what there is, the pose there stands in for the one beyond.
+    CHECK(worst(spline(grid[0], grid[0], grid[1], grid[1], 0.5f), blend(grid[0], grid[1], 0.5f)) < 0.02f);
+}
+
 // A stand-in for the model: slides the standing pose off from where the
 // history ended, at the velocity and facing the request asks for.
 static std::vector<float> slide(const Request& request) {
@@ -774,6 +810,7 @@ int main(int argc, char** argv) {
     if (argc >= 5 && std::string(argv[1]) == "--bake") return bake(argv[2], argv[3], argv[4], argc > 5 ? std::atoi(argv[5]) : 8);
     if (argc == 4 && std::string(argv[1]) == "--tokens") return tokens(argv[2], argv[3]);
     coding();
+    smooth();
     walking();
     legs();
     ground();

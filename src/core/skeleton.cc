@@ -70,6 +70,24 @@ Pose blend(const Pose& a, const Pose& b, float t) {
     return out;
 }
 
+// A cubic Hermite curve: a's rate is half the way from `before` to `b`, b's
+// half the way from `a` to `after` (Catmull-Rom). Rotations run the same
+// curve as rotation vectors from `a`.
+Pose spline(const Pose& before, const Pose& a, const Pose& b, const Pose& after, float t) {
+    const float t2 = t * t, t3 = t2 * t;
+    const float atA = t3 - 2 * t2 + t, toB = 3 * t2 - 2 * t3, atB = t3 - t2;
+    Pose out;
+    out.root = a.root + (b.root - before.root) * (0.5f * atA) + (b.root - a.root) * toB + (after.root - a.root) * (0.5f * atB);
+    for (int j = 0; j < kJoints; ++j) {
+        const Quat inverse = a.rot[j].conj();
+        const Vec3 step = toRotVec(b.rot[j] * inverse);
+        const Vec3 rateA = (step - toRotVec(before.rot[j] * inverse)) * 0.5f;
+        const Vec3 rateB = (step + toRotVec(after.rot[j] * b.rot[j].conj())) * 0.5f;
+        out.rot[j] = (fromRotVec(rateA * atA + step * toB + rateB * atB) * a.rot[j]).normalized();
+    }
+    return out;
+}
+
 bool finite(const Pose& pose) {
     if (!pose.root.finite()) return false;
     for (const Quat& q : pose.rot)

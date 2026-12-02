@@ -40,7 +40,10 @@ const Frame& Walker::Stream::at(long long index) const {
 Pose Walker::Stream::sample(double time) const {
     const double f = std::clamp((time - origin) / kDt, static_cast<double>(first), static_cast<double>(last()));
     const long long a = static_cast<long long>(std::floor(f)), b = std::min(a + 1, last());
-    return blend(at(a).pose, at(b).pose, static_cast<float>(f - static_cast<double>(a)));
+    // Between the poses of the grid on a curve through them, not a straight
+    // blend: at the game's sixty frames a second and more, a blend shows
+    // every twentieth of a second as a change of pace.
+    return spline(at(a - 1).pose, at(a).pose, at(b).pose, at(b + 1).pose, static_cast<float>(f - static_cast<double>(a)));
 }
 
 void Walker::reset() {

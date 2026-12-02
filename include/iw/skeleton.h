@@ -47,6 +47,12 @@ Pose translated(const Pose& pose, Vec2 by);
 // Turned about the origin and then moved.
 Pose turned(const Pose& pose, float yaw, Vec2 to);
 Pose blend(const Pose& a, const Pose& b, float t);
+// The pose `t` of the way from `a` to `b`, on the smooth curve through four
+// evenly spaced poses: through `a` and `b` themselves, and as fast at each as
+// the poses either side of it say, so that one stretch runs on into the next
+// without the change of pace a straight blend makes at every pose. This is
+// how twenty poses a second are shown at sixty and more.
+Pose spline(const Pose& before, const Pose& a, const Pose& b, const Pose& after, float t);
 bool finite(const Pose& pose);
 
 // Moves the ankle of one leg to `ankle` by turning thigh and shin; the knee

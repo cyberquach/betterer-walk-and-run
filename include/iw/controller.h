@@ -13,6 +13,10 @@
 // CPU), so a request is made for a frame slightly in the future: its history
 // is what the stream will have shown by then, and the new frames replace
 // what was planned after that frame.
+//
+// What is shown is read off a smooth curve through the grid's poses (spline
+// in iw/skeleton.h), at whatever rate the game draws: sixty frames a second
+// of it move as evenly as the twenty they are made from.
 #pragma once
 #include <deque>
 
