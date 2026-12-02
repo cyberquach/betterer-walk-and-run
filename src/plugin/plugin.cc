@@ -1547,6 +1547,7 @@ void __stdcall RenderSettings() {
     if ((s.vanillaIdle || s.walkOnly) && s.tuning.standSeconds > 0)
         g_gui.checkbox("Stop into the idle's own pose (handed back as the body arrives in it, without the wait)", &s.tuning.idleInto);
     g_gui.checkbox("Only while the game's walk mode is on (Caps Lock by default)", &s.walkOnly);
+    g_gui.checkbox("Also while sneaking", &s.sneak);
     Line(s.walkOnly ? "Generated only in walk mode, from the first step."
          : s.vanillaIdle ? "Generated outside combat while moving; standing still is the game's idle."
                          : "Generated all the time outside combat: standing, walking, running.");
@@ -1578,7 +1579,6 @@ void __stdcall RenderSettings() {
     Line("The sentences themselves are on the Prompts page.");
 
     g_gui.separatorText("Sneaking, standing");
-    g_gui.checkbox("Also while sneaking", &s.sneak);
     g_gui.checkbox("Sneaking lowers the hips as well (off: the crouch is the sneak sentences' alone)", &s.sneakLower);
     g_gui.sliderFloat("Sneaking speed, walk mode (m/s)", &s.sneakSpeed, 0.4f, 2.0f, "%.2f", 0);
     g_gui.sliderFloat("Sneaking speed, run mode (m/s)", &s.sneakRunSpeed, 1.0f, 4.2f, "%.2f", 0);
