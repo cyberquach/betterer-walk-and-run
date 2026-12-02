@@ -79,6 +79,11 @@ struct Input {
     float aim = 0;  // model heading
     bool fast = false;      // run mode: while sneaking, the fast sneak's sentence rather than the creep's
     float slope = 0;        // rise per metre of the ground along `move`: + uphill
+    // The game has an animation of its own for this ground playing underneath
+    // (the stairs or slope animation Open Animation Replacer picked): the body
+    // is generated into that animation as it will be a moment on, handed back
+    // there, and not taken again while this lasts.
+    bool yield = false;
 };
 
 struct Request {
@@ -98,8 +103,22 @@ struct Request {
     bool first = false;
     std::vector<Pose> lead;  // on a first request, the history itself
     double landing = -1;     // when these frames arrive in the game's idle pose, if they do
+    double yielding = -1;    // when they arrive in the game's own moving animation, if they do
     std::vector<float> way;  // the heading the path runs at on every frame generated, not wrapped
 };
+
+// The game's poses underneath as they were recorded, oldest first, each with
+// its time: in the character's own frame, the capsule at the origin.
+using PoseRecord = std::deque<std::pair<double, Pose>>;
+// How long the cycle is that a record of a walk, a climb or any other
+// repeating movement goes round in: the time back from its newest pose to
+// the pose most like it, between four tenths of a second and two seconds.
+// 0 where the record is too short to say or nothing in it comes round again.
+double cycleOf(const PoseRecord& record);
+// The pose the record's movement will be in at `time`, at or after its
+// newest pose: the pose it was in a whole number of cycles earlier. Without
+// a cycle, its newest pose.
+Pose cycleAt(const PoseRecord& record, double cycle, double time);
 
 class Walker {
 public:
@@ -141,6 +160,8 @@ public:
         std::uint64_t holds = 0;  // times the body has been held to a clip
         std::uint64_t landings = 0;  // times it was handed back in the game's idle pose
         float landingIn = -1;     // seconds until it arrives there; below 0, not on its way
+        std::uint64_t yields = 0;    // times it was handed to the game's own animation for the ground, in that animation's pose
+        float yieldIn = -1;          // seconds until it arrives there; below 0, not on its way
         std::uint64_t spins = 0;  // walks begun with a turn on the spot
         bool spinning = false;
         Kind kind = Kind::Stand;  // the sentence the last request was made under
@@ -187,6 +208,7 @@ private:
     void fill(double now, long long commit, double start, const Pose* history, bool first, Request* request);
     void beginAnchor(Kind kind, const Anchor& anchor, double start, const Pose& from);
     bool landable(double now) const;
+    bool yieldable(double now) const;
     float spinTo(float from, float to) const;
 
     State state_ = State::Native;
@@ -213,6 +235,11 @@ private:
     double restAt_ = -1e9, restSince_ = 0;
     // When the body is to arrive in it, and the arrival the stream holds.
     double landAt_ = -1, landedAt_ = -1;
+    // The game's poses underneath over the last seconds, for where its
+    // animation will be; since when the body is to be given up to it; when
+    // it is to arrive in it, and the arrival the stream holds.
+    PoseRecord under_;
+    double yieldSince_ = -1, yieldAt_ = -1, yieldedAt_ = -1;
     // The heading the last path ran at: at planFrom_, and after each of its frames.
     std::array<float, kGenerated + 1> planWay_{};
     double planFrom_ = -1e9;

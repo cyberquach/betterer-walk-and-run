@@ -11,6 +11,7 @@
 #include <xmmintrin.h>
 
 #include <atomic>
+#include <cctype>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -32,6 +33,10 @@ struct Settings {
     bool enabled = true;
     bool walkOnly = false;  // only while the game's walk mode is on; otherwise always outside combat
     bool vanillaIdle = true;  // standing still goes back to the game's idles (its own, or OAR's)
+    // Where Open Animation Replacer plays a stairs or slope animation, the
+    // walk is generated into it and the body left to it while it lasts.
+    bool oarGround = true;
+    std::vector<std::string> oarWords{"stair", "slope"};  // INI only: what names such an animation, lower case
     std::uint32_t hotkey = 0x43;  // DIK_F9
     bool driveCapsule = true;
     bool keepNativeHead = false;
@@ -96,6 +101,23 @@ void LoadSettings() {
     auto& s = g_settings;
     s.enabled = ReadInt(L"Enabled", 1) != 0;
     s.vanillaIdle = ReadInt(L"UseVanillaIdle", s.vanillaIdle ? 1 : 0) != 0;
+    s.oarGround = ReadInt(L"OarStairsAndSlopes", s.oarGround ? 1 : 0) != 0;
+    {
+        wchar_t text[400];
+        GetPrivateProfileStringW(L"General", L"OarStairsAndSlopesWords", L"", text, 400, g_ini.c_str());
+        std::vector<std::string> words;
+        std::string word;
+        for (char c : Narrow(text) + ",") {
+            if (c != ',') {
+                if (c != ' ' || !word.empty()) word += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                continue;
+            }
+            while (!word.empty() && word.back() == ' ') word.pop_back();
+            if (!word.empty()) words.push_back(word);
+            word.clear();
+        }
+        if (!words.empty()) s.oarWords = words;
+    }
     s.walkOnly = ReadInt(L"OnlyWalkMode", s.walkOnly ? 1 : 0) != 0;
     s.hotkey = static_cast<std::uint32_t>(ReadInt(L"Hotkey", static_cast<int>(s.hotkey)));
     s.driveCapsule = ReadInt(L"DriveCapsule", 1) != 0;
@@ -212,6 +234,12 @@ struct State {
     bool steered = false;  // the way to go is the keys' against the camera, not the actor's own facing
     float steerYaw = 0;    // model heading of that way
     bool crouchClips = false;  // sneaking, and generated crouched (its sentence is baked) rather than lowered afterwards
+
+    // Open Animation Replacer's stairs or slope animation in the graph:
+    // when it was last seen there, and since when without a break.
+    double oarSeen = -1e9, oarFrom = -1;
+    bool oarYield = false;
+    std::string oarName;  // the one last seen, for the status page
 
     FootPoints footPoints;        // where the feet were last shown, metric space
     bool haveFootPoints = false;
@@ -361,6 +389,77 @@ const RE::hkbNode* ActiveRoot(const RE::hkbBehaviorGraph& graph) {
             return node.nodeClone ? node.nodeClone : node.nodeTemplate;
     }
     return nullptr;
+}
+
+// ------------------------------------------------- Open Animation Replacer
+// Its API for other plugins (OpenAnimationReplacerAPI-Animations.h there):
+// which replacement animation a clip of the graph is playing. A stairs or
+// slope animation is known by its name: its file's, its mod's or its submod's.
+namespace oar {
+struct ReplacementAnimationInfo {
+    RE::BSString animationPath, projectName, variantFilename, subModName, modName;
+};
+class Animations {
+public:
+    virtual ReplacementAnimationInfo GetCurrentReplacementAnimationInfo(RE::hkbClipGenerator* clip) noexcept = 0;
+    virtual void ClearConditionStateData(RE::hkbClipGenerator* clip) noexcept = 0;
+    virtual void ClearConditionStateData(RE::TESObjectREFR* reference) noexcept = 0;
+};
+using Request = Animations* (*)(std::uint8_t version, const char* plugin, REL::Version pluginVersion);
+}  // namespace oar
+std::atomic<oar::Animations*> g_oar{nullptr};
+
+void FindOar() {
+    const HMODULE module = GetModuleHandleW(L"OpenAnimationReplacer.dll");
+    const auto request = module ? reinterpret_cast<oar::Request>(GetProcAddress(module, "RequestPluginAPI_Animations")) : nullptr;
+    if (request) g_oar = request(0, "BettererWalkAndRun", REL::Version{IW_VERSION_MAJOR, IW_VERSION_MINOR, IW_VERSION_PATCH, IW_VERSION_BUILD});
+    SKSE::log::info("Open Animation Replacer: {}", g_oar.load() ? "found; its stairs and slope animations can be handed to"
+                                                                : module ? "loaded, but without the API to ask it what it plays" : "not loaded");
+}
+
+// Whether any clip active in the graph is a replacement of OAR's that is
+// named for stairs or slopes; `name` is then what it is called. Clips are
+// asked about when their binding changes, which is how OAR gives a clip
+// another animation, and twice a second besides.
+bool OarGroundClip(const RE::hkbBehaviorGraph& graph, std::string* name) {
+    auto* api = g_oar.load();
+    const auto* nodes = graph.activeNodes;
+    if (!api || !nodes || !nodes->data() || nodes->size() <= 0 || nodes->size() > 4096) return false;
+    struct Known {
+        std::uint16_t binding = 0;
+        std::uint64_t asked = 0;
+        std::string name;  // empty: not one of them
+    };
+    static std::mutex mutex;
+    static std::map<const RE::hkbNode*, Known> known;
+    static const std::uintptr_t clipVtable = REL::Relocation<std::uintptr_t>{RE::VTABLE_hkbClipGenerator[0]}.address();
+    std::lock_guard lock(mutex);
+    if (known.size() > 512) known.clear();
+    const std::uint64_t tick = GetTickCount64();
+    for (int i = 0; i < nodes->size(); ++i) {
+        RE::hkbNode* node = (*nodes)[i].nodeClone;
+        if (!node || *reinterpret_cast<const std::uintptr_t*>(node) != clipVtable) continue;
+        auto* clip = static_cast<RE::hkbClipGenerator*>(node);
+        auto [it, fresh] = known.try_emplace(node);
+        if (fresh || it->second.binding != clip->animationBindingIndex || tick - it->second.asked > 500) {
+            it->second = {clip->animationBindingIndex, tick, {}};
+            const oar::ReplacementAnimationInfo info = api->GetCurrentReplacementAnimationInfo(clip);
+            std::string text;
+            for (const RE::BSString* part : {&info.modName, &info.subModName, &info.animationPath, &info.variantFilename})
+                if (part->c_str() && !part->empty()) text += std::string(part->c_str()) + '\n';
+            for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            for (const std::string& word : g_settings.oarWords)
+                if (text.find(word) != std::string::npos) {
+                    it->second.name = std::format("{} / {}", info.modName.c_str() ? info.modName.c_str() : "", info.subModName.c_str() ? info.subModName.c_str() : "");
+                    break;
+                }
+        }
+        if (!it->second.name.empty()) {
+            *name = it->second.name;
+            return true;
+        }
+    }
+    return false;
 }
 
 // Why the body belongs to the game right now, or null when it is free:
@@ -664,6 +763,9 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     auto* object = actor->Get3D();
     if (!object) return;
     const std::uint64_t tick = GetTickCount64();
+    // Asked of OAR before this mod's lock is taken: it has locks of its own.
+    std::string oarName;
+    const bool oarClip = g_settings.oarGround && g_settings.enabled && OarGroundClip(*graph, &oarName);
 
     State& s = g_state;
     Stage stage("this mod's graph update");
@@ -745,6 +847,18 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     // With the game's idles in use the body is taken on the first step and
     // given back once it has stood a while.
     input.always = !g_settings.walkOnly && !g_settings.vanillaIdle;
+    // OAR's stairs or slope animation: taken for playing once it has been in
+    // the graph a moment, and for over once it has been out of it a while,
+    // so a step off the stairs and on again does not pass the body to and fro.
+    if (oarClip) {
+        if (s.oarFrom < 0) s.oarFrom = s.clock;
+        s.oarSeen = s.clock;
+        s.oarName = oarName;
+    } else if (s.clock - s.oarSeen > 0.4) {
+        s.oarFrom = -1;
+    }
+    s.oarYield = g_settings.oarGround && s.oarFrom >= 0 && s.clock - s.oarFrom >= 0.1;
+    input.yield = s.oarYield;
     // The ground along the way the input points: stairs have their own sentences.
     if (s.move.length() > 0.1f) {
         const Vec2 forward = headingDir(input.facing), way = (forward * input.move.z + Vec2{-forward.z, forward.x} * input.move.x).normalized();
@@ -1402,6 +1516,10 @@ void __stdcall RenderStatus() {
     Row("Turns on the spot", std::format("{}{}", w.spins, w.spinning ? ", turning now" : ""));
     Row("Into the idle", w.landingIn >= 0 ? std::format("arriving in the game's idle pose in {:.1f} s; {} times so far", w.landingIn, w.landings)
                                           : std::format("{} stops ended in the game's idle pose", w.landings));
+    Row("To OAR", !g_oar.load() ? std::string("Open Animation Replacer's API not found")
+                  : !g_settings.oarGround ? std::string("off in the settings")
+                  : std::format("{}{} times handed over in its pose{}", s.oarYield ? "its stairs or slope animation is playing: " + s.oarName + "; " : "", w.yields,
+                                w.yieldIn >= 0 ? std::format(", arriving in {:.1f} s", w.yieldIn) : std::string()));
     Row("Hips off", std::format("{:.2f} m from the capsule, pulled back {} times", s.bodyOff, s.leashed));
     if (*s.poseSkip) Row("Pose", s.poseSkip);
 
@@ -1480,6 +1598,7 @@ std::vector<std::pair<const wchar_t*, std::string>> SettingsText() {
         {L"Enabled", s.enabled ? "1" : "0"},
         {L"OnlyWalkMode", s.walkOnly ? "1" : "0"},
         {L"UseVanillaIdle", s.vanillaIdle ? "1" : "0"},
+        {L"OarStairsAndSlopes", s.oarGround ? "1" : "0"},
         {L"Hotkey", std::to_string(s.hotkey)},
         {L"ForwardSpeed", number(s.tuning.forwardSpeed, 2)},
         {L"BackSpeed", number(s.tuning.backSpeed, 2)},
@@ -1540,6 +1659,8 @@ void __stdcall RenderSettings() {
     MasterSwitch("Mod enabled (off: the body is the game's own everywhere)");
     Line("Everything below applies at once and is kept in BettererWalkAndRun.ini as it is changed.");
     g_gui.separatorText("Betterer Walk and Run");
+    g_gui.checkbox("Hand over to OAR's stairs and slope animations (generated into them, and taken back from the pose they end in)", &s.oarGround);
+    if (s.oarGround && !g_oar.load()) Line("  Open Animation Replacer is not installed, or too old to be asked what it plays: nothing to hand over to.");
     g_gui.checkbox("Use vanilla idle animations", &s.vanillaIdle);
     if (s.vanillaIdle || s.walkOnly)
         g_gui.sliderFloat("Seconds of standing before the game's idle takes over (0 never)", &s.tuning.standSeconds, 0.0f, 30.0f, "%.0f", 0);
@@ -1740,6 +1861,8 @@ void OnMessage(SKSE::MessagingInterface::Message* message) {
         s.controller = nullptr;
         s.haveFrame = s.haveFootPoints = s.wasOwning = s.lastWrote = false;
         s.inertia.active = s.modelInertia.active = false;
+        s.oarFrom = -1;
+        s.oarYield = false;
         s.ownedSince = -1;
     }
     // Skyrim VR has no third person, and its player vtable is laid out differently.
@@ -1748,6 +1871,7 @@ void OnMessage(SKSE::MessagingInterface::Message* message) {
         return;
     }
     if (message->type == M::kPostLoad) RegisterMenu();
+    if (message->type == M::kPostPostLoad) FindOar();
     if (message->type == M::kDataLoaded) {
         static bool installed = false;
         if (!installed) Install();

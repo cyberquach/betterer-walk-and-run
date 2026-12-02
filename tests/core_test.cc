@@ -225,6 +225,110 @@ static void landing() {
     }
 }
 
+// On stairs the game has an animation of its own (Open Animation Replacer's):
+// the walk is generated into that animation as it will be, the body handed
+// back as it arrives there, left alone while it lasts, and taken again
+// afterwards from the pose it is in.
+static void yielding() {
+    // The game's climb underneath: legs and arms swinging round a cycle, hips a little low.
+    const double period = 1.1;
+    const auto climb = [&](double time) {
+        const float swing = std::sin(static_cast<float>(time / period) * 2 * kPi), lift = std::cos(static_cast<float>(time / period) * 2 * kPi);
+        Pose pose = standPose();
+        pose.root.y -= 0.04f + 0.02f * lift;
+        pose.rot[kLeftLeg] = (Quat::axisAngle({1, 0, 0}, 0.6f * swing) * pose.rot[kLeftLeg]).normalized();
+        pose.rot[kRightLeg] = (Quat::axisAngle({1, 0, 0}, -0.6f * swing) * pose.rot[kRightLeg]).normalized();
+        pose.rot[kLeftShin] = (Quat::axisAngle({1, 0, 0}, 0.5f * lift) * pose.rot[kLeftShin]).normalized();
+        pose.rot[kRightArm] = (Quat::axisAngle({1, 0, 0}, 0.5f * swing) * pose.rot[kRightArm]).normalized();
+        return pose;
+    };
+    // Where a cycle will be is read from where it was.
+    PoseRecord record;
+    for (double t = 0; t < 2.2; t += 1.0 / 60) record.push_back({t, climb(t)});
+    const double cycle = cycleOf(record), newest = record.back().first;
+    std::printf("yielding: a cycle of %.2f s is read as %.2f s\n", period, cycle);
+    CHECK(std::fabs(cycle - period) < 0.04);
+    for (double ahead : {0.3, 0.7, 1.4}) CHECK(worst(cycleAt(record, cycle, newest + ahead), climb(newest + ahead)) < 0.03f);
+    // A body keeping still has no cycle, and will be where it is.
+    PoseRecord stood;
+    for (double t = 0; t < 0.3; t += 1.0 / 60) stood.push_back({t, standPose()});
+    CHECK(cycleOf(stood) == 0 && worst(cycleAt(stood, 0, 1.0), standPose()) < 1e-5f);
+
+    Walker walker;
+    double now = 0, from = -1, releasedAt = -1, arrival = -1;
+    const float dt = 1.0f / 60;
+    Input input;
+    input.active = true;
+    input.move = {0, 1};
+    struct Flight { Request request; double due; };
+    std::vector<Flight> flights;
+    int into = 0, most = 0;
+    bool retaken = false;
+    for (int f = 0; f < 900 && !retaken; ++f, now += dt) {
+        if (f == 300) input.yield = true, from = now;
+        if (f == 480) input.yield = false;
+        const bool owned = walker.owning();
+        // Left to the game, the body goes up the stairs in its climb.
+        if (!owned) walker.observeNative(now, translated(climb(now), {0, 1.5f * static_cast<float>(now)}));
+        else walker.observeRest(now, climb(now));
+        walker.setInput(input);
+        walker.update(now);
+        if (owned && !walker.owning()) releasedAt = now;
+        for (size_t i = 0; i < flights.size();)
+            if (flights[i].due <= now) {
+                walker.deliver(flights[i].request, slide(flights[i].request).data(), now);
+                flights.erase(flights.begin() + static_cast<long>(i));
+            } else ++i;
+        Request next;
+        if (!walker.makeRequest(now, &next)) {
+            // While that animation plays the body is not asked for.
+            if (releasedAt >= 0 && input.yield) CHECK(walker.state() == Walker::State::Native && *walker.waiting());
+            continue;
+        }
+        flights.push_back({next, now + 0.1});
+        CHECK(releasedAt < 0 || !input.yield);
+        if (releasedAt >= 0) {
+            // Afterwards: on from the game's own poses.
+            CHECK(next.first && next.yielding < 0);
+            retaken = true;
+        }
+        if (next.yielding < 0) continue;
+        ++into;
+        most = std::max(most, next.constraints.count());
+        if (arrival < 0) arrival = next.yielding;
+        CHECK(next.yielding == arrival && next.yielding >= next.start + 0.5);
+        CHECK(next.kind == Kind::Walk && next.landing < 0);
+    }
+    std::printf("yielding: handed to the game's climb %.2f s after it began (%s), %d requests into it\n", releasedAt - from, walker.lastRelease(), into);
+    CHECK(into >= 1 && most >= 3 * 3 * kJoints);  // three whole poses of it were asked for
+    CHECK(releasedAt > from && releasedAt - from < 1.3 && std::fabs(releasedAt - arrival) < 2 * dt);
+    CHECK(std::string(walker.lastRelease()).find("in its pose") != std::string::npos);
+    CHECK(walker.stats().yields == 1 && retaken);
+
+    // With nothing of that animation seen underneath, the body is given up to it all the same.
+    Walker blind;
+    now = 0;
+    flights.clear();
+    input.yield = false;
+    for (int f = 0; f < 600; ++f, now += dt) {
+        if (f == 300) input.yield = true, from = now;
+        if (!blind.owning() && f < 300) blind.observeNative(now, standPose());
+        blind.setInput(input);
+        blind.update(now);
+        if (f > 300 && !blind.owning()) break;
+        for (size_t i = 0; i < flights.size();)
+            if (flights[i].due <= now) {
+                blind.deliver(flights[i].request, slide(flights[i].request).data(), now);
+                flights.erase(flights.begin() + static_cast<long>(i));
+            } else ++i;
+        Request next;
+        if (!blind.makeRequest(now, &next)) continue;
+        flights.push_back({next, now + 0.1});
+        CHECK(next.yielding < 0);
+    }
+    CHECK(!blind.owning() && now - from > 1.0 && now - from < 2.0 && blind.stats().yields == 0);
+}
+
 // Out of a sprint the walk starts at the pace the game left the body at.
 static void momentum() {
     for (float pace : {0.0f, 4.0f}) {
@@ -678,6 +782,7 @@ int main(int argc, char** argv) {
     momentum();
     bending();
     landing();
+    yielding();
     prompts();
     if (failures) return std::printf("%d checks failed\n", failures), 1;
     std::printf("all core tests passed\n");

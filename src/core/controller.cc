@@ -19,6 +19,14 @@ constexpr float kSpinRate = 2.8f;          // radians per second it turns at
 constexpr float kRestStill = 0.4f;         // metres per second no joint of an idle moves at
 constexpr double kRestSettled = 0.2;       // seconds the game's pose has kept that still before it is an idle
 constexpr int kLandingHold = 10;           // frames between the poses held to after arriving
+constexpr double kUnderKept = 2.4;         // seconds of the game's poses underneath kept
+constexpr double kUnderLeast = 0.5;        // seconds of them needed to say where its animation will be
+constexpr double kYieldSettle = 0.25;      // seconds the game's own animation for the ground has played before it is planned into
+constexpr int kYieldFrames = 11;           // frames of a generation before the one that arrives in it: the model's to get there in
+constexpr int kYieldHold = 5;              // frames between the poses of it held to from there on
+constexpr double kYieldLongest = 1.6;      // seconds after which the body is given up to it anyway
+constexpr float kCycleApart = 0.1f;        // metres, root mean square over the joints, within which a pose has come round again
+const char* const kYieldBusy = "the game's own stairs or slope animation is playing (OAR)";
 }  // namespace
 
 long long Walker::Stream::indexAtOrAfter(double time) const {
@@ -55,12 +63,58 @@ void Walker::observeRest(double now, const Pose& pose) {
     const Positions joints = positionsOf(pose);
     const double gap = now - restAt_;
     if (gap <= 1e-5) return;
+    // Kept for a while, as long as it runs on unbroken: where a walk or a
+    // climb of the game's will be is read from where it was a cycle ago.
+    if (gap >= 0.12 || !finite(pose)) under_.clear();
+    if (finite(pose)) under_.push_back({now, pose});
+    while (under_.size() > 2 && now - under_[1].first > kUnderKept) under_.pop_front();
     bool still = gap < 0.12 && finite(pose);
     for (int j = 0; j < kJoints && still; ++j) still = (joints[j] - restJoints_[j]).length() < kRestStill * static_cast<float>(gap);
     if (!still) restSince_ = now;
     rest_ = pose;
     restJoints_ = joints;
     restAt_ = now;
+}
+
+double cycleOf(const PoseRecord& record) {
+    if (record.size() < 3) return 0;
+    const double newest = record.back().first;
+    if (newest - record.front().first < 0.4) return 0;
+    const Positions here = positionsOf(record.back().second);
+    float best = kCycleApart * kCycleApart * kJoints;
+    double cycle = 0;
+    for (const auto& [time, pose] : record) {
+        const double back = newest - time;
+        if (back > 2.0) continue;
+        if (back < 0.4) break;
+        const Positions then = positionsOf(pose);
+        float apart = 0;
+        for (int j = 0; j < kJoints; ++j) apart += (then[j] - here[j]).dot(then[j] - here[j]);
+        if (apart < best) best = apart, cycle = back;
+    }
+    return cycle;
+}
+
+Pose cycleAt(const PoseRecord& record, double cycle, double time) {
+    if (record.empty()) return standPose();
+    const double newest = record.back().first;
+    if (cycle <= 0 || time <= newest) return record.back().second;
+    const double from = time - std::ceil((time - newest) / cycle) * cycle;
+    if (from <= record.front().first) return record.back().second;
+    size_t b = 1;
+    while (b + 1 < record.size() && record[b].first < from) ++b;
+    const auto& [ta, pa] = record[b - 1];
+    const auto& [tb, pb] = record[b];
+    return blend(pa, pb, static_cast<float>(std::clamp((from - ta) / std::max(tb - ta, 1e-6), 0.0, 1.0)));
+}
+
+// Whether the body can be generated into the animation the game has for this
+// ground: it has been playing a moment, and enough of it has been seen
+// underneath to say where it will be.
+bool Walker::yieldable(double now) const {
+    if (!input_.yield || state_ != State::Owning || yieldSince_ < 0 || now - yieldSince_ < kYieldSettle) return false;
+    return under_.size() >= 3 && now - under_.back().first < 0.12 && under_.back().first - under_.front().first >= kUnderLeast &&
+           under_.back().second.root.y > 0.5f && under_.back().second.root.y < 1.3f;
 }
 
 // Whether the stand the input asks for can end in the game's idle pose: the
@@ -230,8 +284,14 @@ void Walker::update(double now) {
     if (std::fabs(steep) >= 1) stairs_ = steep > 0 ? 1 : -1;
     else if (std::fabs(steep) < 0.6f || steep * static_cast<float>(stairs_) < 0) stairs_ = 0;
 
+    // The game's own animation for this ground: since when it has been playing.
+    if (!input_.yield || state_ != State::Owning) yieldSince_ = yieldAt_ = yieldedAt_ = -1;
+    else if (yieldSince_ < 0) yieldSince_ = now;
+    stats_.yieldIn = -1;
+
     if (state_ == State::Pending) {
         if (!input_.active) release("walk mode ended");
+        else if (input_.yield) release(kYieldBusy);
         else if (now - pendingSince_ > 3.0) release("the model did not answer in time");
     } else if (state_ == State::Owning) {
         while (stream_.frames.size() > 2 && stream_.timeOf(stream_.first + kKeptBehind) < now) {
@@ -244,6 +304,12 @@ void Walker::update(double now) {
             release("walk mode ended");
         } else if (now > stream_.end() + 0.75) {
             release("the model did not answer in time");
+        } else if (input_.yield && yieldAt_ >= 0 && yieldedAt_ == yieldAt_ && now >= yieldAt_) {
+            ++stats_.yields;
+            release("handed to the game's own stairs or slope animation (OAR), in its pose");
+        } else if (input_.yield && now - yieldSince_ > kYieldLongest) {
+            // Nothing of it to be generated into: no pose of it seen, or no answer from the model.
+            release("handed to the game's own stairs or slope animation (OAR)");
         } else if (goal.length() < 1e-3f && landAt_ >= 0 && landedAt_ == landAt_ && now >= landAt_) {
             ++stats_.landings;
             release("standing still, in the game's idle pose");
@@ -257,6 +323,7 @@ void Walker::update(double now) {
         }
         if (goal.length() >= 1e-3f) landAt_ = landedAt_ = -1;
         stats_.landingIn = state_ == State::Owning && landAt_ >= 0 && landedAt_ == landAt_ ? static_cast<float>(landAt_ - now) : -1.0f;
+        stats_.yieldIn = state_ == State::Owning && yieldAt_ >= 0 && yieldedAt_ == yieldAt_ ? static_cast<float>(yieldAt_ - now) : -1.0f;
     }
 }
 
@@ -342,7 +409,25 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
     // The game's idle pose, to arrive in: once the body has come to a stand
     // and has had the time to turn to where the character faces, and never
     // in the next half second. From then on it is held there.
-    const bool land = !first && landable(now);
+    // The game's own animation for this ground, to arrive in while going on:
+    // as it will be by then, a cycle on from where it was seen underneath,
+    // and never in the next half second. The poses after the arrival are held
+    // to as well, so the body arrives moving the way that animation moves.
+    const bool yield = !first && yieldable(now);
+    const double cycle = yield ? cycleOf(under_) : 0;
+    int yieldFrame = -1;
+    float yieldOwn = 0;  // that animation's hips against the character's facing, as it arrives
+    if (!yield) {
+        yieldAt_ = -1;
+    } else {
+        if (yieldAt_ >= 0 && yieldedAt_ != yieldAt_ && yieldAt_ < start + 0.5) yieldAt_ = -1;
+        if (yieldAt_ < 0) yieldAt_ = start + (kYieldFrames + 1) * static_cast<double>(kDt);
+        yieldFrame = static_cast<int>(std::max(std::llround((yieldAt_ - start) * kFps) - 1, 0LL));
+        if (yieldFrame >= kGenerated) yieldFrame = -1;
+        else yieldOwn = headingOf(cycleAt(under_, cycle, yieldAt_));
+    }
+    request->yielding = yieldFrame >= 0 ? yieldAt_ : -1;
+    const bool land = !first && !yield && landable(now);
     Pose rest = rest_;
     rest.root.x = rest.root.z = 0;
     const float restOwn = land ? headingOf(rest) : 0.0f;  // the idle's hips against the character's facing
@@ -364,7 +449,7 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
         if (landFrame >= kGenerated) landFrame = -1;  // further off than this generation reaches
     }
     request->landing = landFrame >= 0 ? landAt_ : -1;
-    const bool holding = anchorKind_ == kind && anchor && !land;
+    const bool holding = anchorKind_ == kind && anchor && !land && yieldFrame < 0;
     const int size = holding ? static_cast<int>(anchor->poses.size()) : 0;
     const int between = std::max(tuning.anchorFrames, 4);
     Vec2 at = last.rootXZ();
@@ -429,13 +514,24 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
         const float steady = 1.0f - std::clamp((std::fabs(turnRate_) - 1.0f) / 0.6f, 0.0f, 1.0f);
         // Facing the way it goes: the way the path runs at this point, and
         // standing, the way the body already faces.
+        // Into the game's own animation: the way the character faces, which
+        // is the way that animation will be shown.
         const float ahead = land ? restFacing
+                            : yieldFrame >= 0 ? input_.facing + yieldOwn
                             : tuning.faceTravel ? (goal.length() > 0.15f ? std::atan2(goal.x, goal.z) : current)
                                                 : input_.facing + turnRate_ * std::min(lead + time, 1.0f) * tuning.turnLead * steady;
-        const bool bent = !land && planFrom_ == start;  // the path has a way of its own here
+        const bool bent = !land && yieldFrame < 0 && planFrom_ == start;  // the path has a way of its own here
         const float turn = bent ? way - current : std::clamp(wrapAngle(ahead - current), -3.5f * time, 3.5f * time);
         if (landFrame >= 0 && f >= landFrame && (f - landFrame) % kLandingHold == 0) {
             c.body(f, turned(rest, current + turn - restOwn, at));
+            pull = std::max(pull, tuning.anchorGuidance);
+            ++stats_.held;
+            continue;
+        }
+        if (yieldFrame >= 0 && f >= yieldFrame && f <= yieldFrame + 2 * kYieldHold && (f - yieldFrame) % kYieldHold == 0) {
+            Pose pose = cycleAt(under_, cycle, start + (f + 1) * static_cast<double>(kDt));
+            pose.root.x = pose.root.z = 0;
+            c.body(f, turned(pose, current + turn - yieldOwn, at));
             pull = std::max(pull, tuning.anchorGuidance);
             ++stats_.held;
             continue;
@@ -489,6 +585,12 @@ bool Walker::makeRequest(double now, Request* request) {
             waiting_ = "no movement input";
             return false;
         }
+        // The game's own animation for this ground keeps the body. Once it
+        // ends, the walk is generated on from the pose it left the body in.
+        if (input_.yield) {
+            waiting_ = kYieldBusy;
+            return false;
+        }
         // The game shows its pose after this is called each frame, so the
         // newest pose recorded is the previous frame's: continue from there.
         const double from = native_.empty() ? now : native_.back().first;
@@ -535,7 +637,8 @@ bool Walker::makeRequest(double now, Request* request) {
               (a > 0.15f && b > 0.15f && wanted.dot(asked_) < kDirectionChange * a * b) ||
               (!tuning.faceTravel && std::fabs(wrapAngle(input_.facing - askedFacing_)) > kFacingChange) ||
               (input_.aimed && std::fabs(wrapAngle(input_.aim - askedAim_)) > kFacingChange) || wantedKind() != askedKind_ ||
-              (landAt_ < 0 && landable(now));  // the game's idle has settled: the stand is generated into it
+              (yieldAt_ < 0 && yieldable(now)) ||  // the game has its own animation for this ground: the walk is generated into it
+              (landAt_ < 0 && !input_.yield && landable(now));  // the game's idle has settled: the stand is generated into it
     }
     if (!due) return false;
     // Before the model has answered once, its delay is taken to be a long one.
@@ -603,6 +706,7 @@ void Walker::deliver(const Request& request, const float* features, double now) 
         return;
     }
     if (request.landing >= 0) landedAt_ = request.landing;
+    if (request.yielding >= 0) yieldedAt_ = request.yielding;
 }
 
 void Walker::failed(const Request& request, double) {
@@ -620,6 +724,8 @@ void Walker::release(const char* why) {
     native_.clear();
     stoodSince_ = -1;
     landAt_ = landedAt_ = -1;
+    yieldSince_ = yieldAt_ = yieldedAt_ = -1;
+    under_.clear();
     planFrom_ = -1e9;
     restAt_ = -1e9;
     anchorKind_ = Kind::Count;
