@@ -10,7 +10,6 @@ constexpr float kFacingChange = 0.26f;     // radians
 constexpr double kMinInterval = 0.15;      // seconds between requests
 constexpr double kNativeKept = 2.2;        // seconds of the game's poses kept
 constexpr float kLookAhead = 0.25f;        // seconds
-constexpr int kReachFrames = 16;           // frames a reach takes to arrive
 constexpr int kKeptBehind = kHistory + 8;  // frames kept behind the one shown
 }  // namespace
 
@@ -30,8 +29,10 @@ Pose Walker::Stream::sample(double time) const {
 
 void Walker::reset() {
     const Tuning keep = tuning;
+    const AnchorBank* bank = anchors;
     *this = {};
     tuning = keep;
+    anchors = bank;
 }
 
 void Walker::observeNative(double now, const Pose& pose) {
@@ -58,6 +59,20 @@ Vec2 Walker::velocityAfter(float seconds) const {
     Wanted then = wanted_;
     then.advance(inputVelocity(), tuning, seconds);
     return Vec2{std::sin(then.angle), std::cos(then.angle)} * std::max(then.speed, 0.0f);
+}
+
+// How fast the game has been moving the hips over the ground, over the last
+// quarter second of its poses.
+Vec2 Walker::nativeVelocity() const {
+    if (native_.size() < 2) return {};
+    const auto& newest = native_.back();
+    for (auto it = native_.rbegin() + 1; it != native_.rend(); ++it) {
+        const double span = newest.first - it->first;
+        if (span < 0.25 && it + 1 != native_.rend()) continue;
+        if (span < 0.1) return {};
+        return (newest.second.rootXZ() - it->second.rootXZ()) * static_cast<float>(1.0 / span);
+    }
+    return {};
 }
 
 Vec2 Walker::wantedVelocity() const { return velocityAfter(kLookAhead); }
@@ -87,6 +102,7 @@ Kind Walker::wantedKind() const {
     const float along = goal.dot(forward), aside = goal.dot(Vec2{-forward.z, forward.x});  // + to the right
     const bool run = speed >= tuning.runAt;
     if (std::fabs(along) >= std::fabs(aside)) {
+        if (along >= 0 && !sneak && !run && stairs_ != 0) return stairs_ > 0 ? Kind::StairsUp : Kind::StairsDown;
         if (along >= 0) return sneak ? (run ? Kind::SneakRun : Kind::Sneak) : (run ? Kind::Run : Kind::Walk);
         return sneak ? Kind::SneakBack : (run ? Kind::RunBack : Kind::WalkBack);
     }
@@ -98,8 +114,15 @@ void Walker::update(double now) {
     const float dt = last_ < 0 ? 0.0f : static_cast<float>(std::clamp(now - last_, 0.0, 0.1));
     last_ = now;
     const Vec2 goal = inputVelocity();
-    // Nothing to smooth from while the game owns the body.
-    if (state_ == State::Native) wanted_.speed = wanted_.speedRate = wanted_.angleRate = 0;
+    // While the game owns the body the springs start from how it is moving
+    // the body: out of a sprint, a roll or a jump the walk carries on at that
+    // pace and eases to what is asked, instead of starting from a stand.
+    if (state_ == State::Native) {
+        wanted_.speedRate = wanted_.angleRate = 0;
+        const Vec2 carried = nativeVelocity();
+        wanted_.speed = carried.length() < 0.3f ? 0.0f : std::min(carried.length(), kTopSpeed);
+        if (wanted_.speed > 0) wanted_.angle = std::atan2(carried.x, carried.z);
+    }
     wanted_.advance(goal, tuning, dt);
     // How fast the facing is being turned, so a steady turn (steering with
     // the mouse) can be led instead of followed. A snap of the camera is not a rate.
@@ -109,9 +132,12 @@ void Walker::update(double now) {
     turnRate_ = rate + (turnRate_ - rate) * decay(dt, 0.12f);
     stats_.turnRate = turnRate_;
     stats_.asked = goal.length();
+    // Stairs: taken for them at one steepness and let go of at a gentler one,
+    // so the sentence does not change with every step.
+    const float steep = tuning.stairsAt > 0 && goal.length() > 0.15f ? input_.slope / tuning.stairsAt : 0.0f;
+    if (std::fabs(steep) >= 1) stairs_ = steep > 0 ? 1 : -1;
+    else if (std::fabs(steep) < 0.6f || steep * static_cast<float>(stairs_) < 0) stairs_ = 0;
 
-    if (moving_ && now > moveStart_ + move_.seconds()) moving_ = false;
-    if (reachStage_ == 2 && now >= riseEnd_) reachStage_ = 0;
     if (state_ == State::Pending) {
         if (!input_.active) release("walk mode ended");
         else if (now - pendingSince_ > 3.0) release("the model did not answer in time");
@@ -124,9 +150,9 @@ void Walker::update(double now) {
         stats_.generated = velocity(now).length();
         if (!input_.active) {
             release("walk mode ended");
-        } else if (now > stream_.end() + (reachStage_ == 1 ? 3.0 : 0.75)) {
+        } else if (now > stream_.end() + 0.75) {
             release("the model did not answer in time");
-        } else if (goal.length() < 1e-3f && stats_.generated < 0.15f && !reaching() && !moving()) {
+        } else if (goal.length() < 1e-3f && stats_.generated < 0.15f) {
             if (stoodSince_ < 0) stoodSince_ = now;
             if (!input_.always && tuning.standSeconds > 0 && now - stoodSince_ > tuning.standSeconds) release("standing still");
         } else {
@@ -151,15 +177,30 @@ bool Walker::nativeHistory(double from, Pose* history) const {
     return true;
 }
 
-// The pose the record has at `time` into the move, seen from where the
-// capsule stands now.
-Pose Walker::movePose(double time) const {
-    const double seen = moveSeen_ - moveStart_;
-    const Vec2 was = move_.capsuleAt(seen);
-    Pose pose = move_.pose(time);
-    pose.root.x -= was.x;
-    pose.root.z -= was.z;
-    return turned(pose, moveFacing_ - move_.yawAt(seen), moveAt_);
+// Starts holding the body to the kind's clip from `start`, at the moment of
+// the clip whose feet are most nearly where the body's are now: the steps
+// carry on, and it is the rest of the body that is brought back.
+void Walker::beginAnchor(Kind kind, const Anchor& anchor, double start, const Pose& from) {
+    anchorKind_ = kind;
+    anchorFrom_ = start;
+    anchorOffset_ = 0;
+    ++stats_.holds;
+    const int size = static_cast<int>(anchor.poses.size());
+    if (size < 2) return;
+    auto feet = [](const Pose& pose) {
+        const Positions p = positionsOf(pose);
+        const Quat back = Quat::rotY(-headingOf(p));
+        return std::array<Vec3, 2>{back.rotate(p[kLeftFoot] - p[kHips]), back.rotate(p[kRightFoot] - p[kHips])};
+    };
+    const auto now = feet(from);
+    // Not so late in the clip that the hold would run off its end.
+    const int latest = std::max(size - static_cast<int>(tuning.anchorSeconds * kFps) - 2, 1);
+    float best = 1e9f;
+    for (int k = 0; k < latest; ++k) {
+        const auto then = feet(anchor.poses[static_cast<size_t>(k)]);
+        const float d = (then[0] - now[0]).dot(then[0] - now[0]) + (then[1] - now[1]).dot(then[1] - now[1]);
+        if (d < best) best = d, anchorOffset_ = k;
+    }
 }
 
 void Walker::fill(double now, long long commit, double start, const Pose* history, bool first, Request* request) {
@@ -184,89 +225,65 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
     const float current = headingOf(last);
     Kind kind = wantedKind();
     float pull = tuning.pathGuidance;
-    request->reach = request->rise = request->move = false;
+    stats_.held = 0;
 
-    // A recorded move: wherever the frames to come fall inside it, they are
-    // held to its path, and every few frames to its whole pose.
-    int moveFrames = 0;
-    if (!reaching_ && reachStage_ == 1) {
-        reachStage_ = 2;
-        riseBegin_ = start;
-        riseEnd_ = start + kReachFrames * static_cast<double>(kDt);
+    // The path: from where the hips are, along the velocity the springs
+    // will take the input to, facing where the character should face by then.
+    Wanted then = wanted_;
+    const Vec2 goal = inputVelocity();
+    then.advance(goal, tuning, lead);
+    // The kind's own clip, to be held to for a while when the kind has
+    // just changed or has gone long without.
+    const std::shared_ptr<const Anchor> anchor = anchors && tuning.anchorSeconds > 0 ? anchors->get(kind) : nullptr;
+    if (!anchor || anchor->poses.empty()) {
+        anchorKind_ = Kind::Count;
+    } else if (kind != anchorKind_ || (anchor->poses.size() > 1 && tuning.anchorEvery > 0 && start - anchorFrom_ > tuning.anchorEvery)) {
+        beginAnchor(kind, *anchor, start, last);
     }
-    if (moving_ && !first) {
-        const int every = std::max(tuning.keyframeFrames, 1);
-        const double length = move_.seconds();
-        for (int f = 0; f < kGenerated; ++f) {
-            const double time = start + (f + 1) * static_cast<double>(kDt) - moveStart_;
-            if (time < 0 || time > length) continue;
-            const Pose pose = movePose(time);
-            const long long frame = static_cast<long long>(std::llround(time * kFps));
-            // The last pose of the record is always one of them: the move ends where it ended.
-            if (frame % every == 0 || time + kDt > length) c.body(f, pose);
-            else c.path(f, pose.rootXZ(), headingOf(pose));
-            ++moveFrames;
+    const bool holding = anchorKind_ == kind && anchor;
+    const int size = holding ? static_cast<int>(anchor->poses.size()) : 0;
+    const int between = std::max(tuning.anchorFrames, 4);
+    Vec2 at = last.rootXZ();
+    const int every = std::clamp(tuning.waypointFrames, 2, kGenerated);
+    float travelled = 0;
+    for (int f = 0; f < kGenerated; ++f) {
+        then.advance(goal, tuning, kDt);
+        const float speed = std::max(then.speed, 0.0f);
+        const Vec2 velocity = Vec2{std::sin(then.angle), std::cos(then.angle)} * speed;
+        at = at + velocity * kDt;
+        travelled += velocity.length() * kDt;
+        const float time = (f + 1) * kDt;
+        // A turn is taken at a pace a body can turn at.
+        // Only a slow, steady turn is led: a quick look somewhere else
+        // ends where it ends, and leading it carries the body past.
+        const float steady = 1.0f - std::clamp((std::fabs(turnRate_) - 1.0f) / 0.6f, 0.0f, 1.0f);
+        const float ahead = input_.facing + turnRate_ * std::min(lead + time, 1.0f) * tuning.turnLead * steady;
+        const float turn = std::clamp(wrapAngle(ahead - current), -3.5f * time, 3.5f * time);
+        // A whole pose of the clip: only once the body is going at the
+        // clip's speed, and never in the next half second, which is the
+        // model's to get there in.
+        const long long n = std::llround((start - anchorFrom_) * kFps) + f + 1;
+        if (holding && f >= 9 && n >= 0 && n < static_cast<long long>(tuning.anchorSeconds * kFps) && n % between == between - 1 &&
+            std::fabs(speed - anchor->speed) <= std::max(0.25f * anchor->speed, 0.1f)) {
+            c.body(f, turned(anchor->poses[static_cast<size_t>((anchorOffset_ + n) % size)], current + turn, at));
+            pull = std::max(pull, tuning.anchorGuidance);
+            ++stats_.held;
+            continue;
         }
+        // The model climbs the stairs it is told of, and the ground under
+        // the body is the game's: the hips are kept at walking height on
+        // every frame, and the real steps are added by the feet's own layer.
+        if (kind == Kind::StairsUp || kind == Kind::StairsDown) {
+            c.height(f, std::clamp(last.root.y, 0.86f, 0.96f));
+            pull = std::max(pull, tuning.anchorGuidance);
+        }
+        if (f % every != every - 1) continue;
+        if (tuning.facePath) c.path(f, at, current + turn);
+        else c.place(f, at);
     }
-    if (moveFrames > 0) {
-        request->move = true;
-        kind = moveKind_;
-        pull = tuning.poseGuidance;
-        request->velocity = {};
-    } else if (reaching_) {
-        // Down into the pose asked for, and held in it.
-        if (reachStage_ != 1) {
-            reachBegin_ = start;
-            reachArrive_ = start + kReachFrames * static_cast<double>(kDt);
-            reachStage_ = 1;
-        }
-        const Pose target = translated(reach_, shift_ - reachShift_);
-        for (int f = 0; f < kGenerated; ++f) {
-            const double time = start + (f + 1) * static_cast<double>(kDt);
-            if (time + 1e-6 < reachArrive_) continue;
-            if (f % 4 == 3 || time - kDt + 1e-6 < reachArrive_) c.body(f, target);
-        }
-        request->reach = true;
-        kind = Kind::PickUp;
-        pull = tuning.poseGuidance;
-        request->velocity = {};
-    } else if (reachStage_ == 2 && start < riseEnd_ - 2 * kDt) {
-        // And up again the same way, before any walking.
-        const Pose target = translated(rise_, shift_ - reachShift_);
-        for (int f = 0; f < kGenerated; ++f) {
-            const double time = start + (f + 1) * static_cast<double>(kDt);
-            if (time + 1e-6 >= riseEnd_ && (f % 8 == 7 || time - kDt + 1e-6 < riseEnd_)) c.body(f, target);
-        }
-        request->rise = true;
-        kind = Kind::Rise;
-        pull = tuning.poseGuidance;
-        request->velocity = {};
-    } else {
-        // The path: from where the hips are, along the velocity the springs
-        // will take the input to, facing where the character should face by then.
-        Wanted then = wanted_;
-        const Vec2 goal = inputVelocity();
-        then.advance(goal, tuning, lead);
-        Vec2 at = last.rootXZ();
-        const int every = std::clamp(tuning.waypointFrames, 2, kGenerated);
-        float travelled = 0;
-        for (int f = 0; f < kGenerated; ++f) {
-            then.advance(goal, tuning, kDt);
-            const Vec2 velocity = Vec2{std::sin(then.angle), std::cos(then.angle)} * std::max(then.speed, 0.0f);
-            at = at + velocity * kDt;
-            travelled += velocity.length() * kDt;
-            if (f % every != every - 1) continue;
-            const float time = (f + 1) * kDt;
-            // A turn is taken at a pace a body can turn at.
-            const float ahead = input_.facing + turnRate_ * std::min(lead + time, 1.0f) * 0.7f;
-            const float turn = std::clamp(wrapAngle(ahead - current), -3.5f * time, 3.5f * time);
-            if (tuning.facePath) c.path(f, at, current + turn);
-            else c.place(f, at);
-        }
-        request->velocity = velocityAfter(lead + kLookAhead);
-        // Standing, the hips have no path to follow but the place they are in.
-        if (travelled < 0.05f && goal.length() < 1e-3f) request->velocity = {};
-    }
+    request->velocity = velocityAfter(lead + kLookAhead);
+    // Standing, the hips have no path to follow but the place they are in.
+    if (travelled < 0.05f && goal.length() < 1e-3f) request->velocity = {};
     request->kind = kind;
     request->textGuidance = tuning.textGuidance;
     request->constraintGuidance = pull;
@@ -275,7 +292,6 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
     askedFacing_ = input_.facing;
     pending_ = request->id;
     requested_ = now;
-    moveFresh_ = false;
     stats_.lead = lead;
     stats_.kind = kind;
     stats_.constraints = c.count();
@@ -286,7 +302,7 @@ bool Walker::makeRequest(double now, Request* request) {
     if (pending_ || !input_.active) return false;
     std::array<Pose, kHistory> history;
     if (state_ == State::Native) {
-        if (!input_.always && !reaching_ && inputVelocity().length() < 1e-3f) {
+        if (!input_.always && inputVelocity().length() < 1e-3f) {
             waiting_ = "no movement input";
             return false;
         }
@@ -303,14 +319,10 @@ bool Walker::makeRequest(double now, Request* request) {
         return true;
     }
     if (state_ != State::Owning || stream_.empty()) return false;
-    const bool urgent = moveFresh_ || (reaching_ && reachStage_ != 1) || (!reaching_ && reachStage_ == 1);
-    if (!urgent && now - requested_ < kMinInterval) return false;
+    if (now - requested_ < kMinInterval) return false;
     const float remaining = static_cast<float>(stream_.end() - now);
-    bool due = urgent || remaining < tuning.keepAhead;
-    // Through a move the capsule is someone else's and may not go where the
-    // record went: generated again often, from where it is.
-    if (moving_ && now - requested_ > 0.4) due = true;
-    if (!due && !moving_ && reachStage_ == 0) {
+    bool due = remaining < tuning.keepAhead;
+    if (!due) {
         // A new generation when the wanted speed has moved by three tenths
         // of the range left to it, and no less than a tenth of the top speed;
         // when the direction has turned; when the facing has; or when the
@@ -335,10 +347,8 @@ void Walker::deliver(const Request& request, const float* features, double now) 
     pending_ = 0;
     std::vector<Frame> frames(kGenerated);
     bool ok = features != nullptr;
-    // A generation that leaves the ground or bolts is not usable. One that
-    // goes through poses may go as low or as high as they do.
-    const bool posed = request.reach || request.rise || request.move;
-    const float low = posed ? 0.1f : 0.45f, high = posed ? 2.6f : 1.35f;
+    // A generation that leaves the ground or bolts is not usable.
+    const float low = 0.45f, high = 1.35f;
     float travelled = 0;
     for (int f = 0; f < kGenerated && ok; ++f) {
         ok = decodeFrame(features + static_cast<size_t>(kHistory + f) * kFeatures, request.origin, &frames[f]);
@@ -378,14 +388,13 @@ void Walker::deliver(const Request& request, const float* features, double now) 
             ++stats_.late;
             ++splice_;
         }
-        // The new frames take the place of what was planned after the commit
-        // frame; a record that runs on beyond them stays.
+        // The new frames take the place of what was planned after the commit frame.
         const size_t from = static_cast<size_t>(request.commit - stream_.first) + 1;
         for (size_t i = 0; i < frames.size(); ++i) {
             if (from + i < stream_.frames.size()) stream_.frames[from + i] = frames[i];
             else stream_.frames.push_back(frames[i]);
         }
-        if (!moving_) stream_.frames.resize(from + frames.size());
+        stream_.frames.resize(from + frames.size());
     } else {
         return;
     }
@@ -403,11 +412,9 @@ void Walker::release(const char* why) {
     state_ = State::Native;
     pending_ = 0;
     stream_ = {};
-    reaching_ = false;
-    reachStage_ = 0;
-    moving_ = false;
     native_.clear();
     stoodSince_ = -1;
+    anchorKind_ = Kind::Count;
     lastRelease_ = why;
     ++splice_;
 }
@@ -415,57 +422,6 @@ void Walker::release(const char* why) {
 void Walker::shift(Vec2 by) {
     shift_ = shift_ + by;
     for (Frame& frame : stream_.frames) frame.pose = translated(frame.pose, by);
-}
-
-void Walker::reach(const Pose& target, const Pose& standing) {
-    reach_ = target;
-    rise_ = standing;
-    reachShift_ = shift_;
-    reaching_ = true;
-}
-
-void Walker::play(const Move& move, Kind kind, double start, Vec2 capsule, float facing) {
-    if (state_ != State::Owning || !move.usable() || stream_.empty()) return;
-    move_ = move;
-    moveKind_ = kind;
-    moveStart_ = moveSeen_ = start;
-    moveAt_ = capsule;
-    moveFacing_ = facing;
-    moving_ = moveFresh_ = true;
-    // The record itself from here on; the generations to come replace it.
-    const long long from = std::clamp(stream_.indexAtOrAfter(start), stream_.first, stream_.last() + 1);
-    const Contacts contacts = stream_.at(from).contacts;
-    stream_.frames.resize(static_cast<size_t>(from - stream_.first));
-    for (long long i = from;; ++i) {
-        const double time = stream_.timeOf(i) - start;
-        if (time > move.seconds() + kDt) break;
-        stream_.frames.push_back({movePose(std::max(time, 0.0)), contacts});
-    }
-    ++splice_;
-}
-
-void Walker::followMove(double now, Vec2 capsule, float facing) {
-    if (!moving_ || !move_.usable()) return;
-    // How the record has the capsule move over this frame, turned as the
-    // character is turned now; whatever else the capsule did, the body does too.
-    const double a = moveSeen_ - moveStart_, b = now - moveStart_;
-    const Vec2 step = move_.capsuleAt(b) - move_.capsuleAt(a);
-    const Vec3 recorded = Quat::rotY(facing - move_.yawAt(b)).rotate({step.x, 0, step.z});
-    const Vec2 by = (capsule - moveAt_) - Vec2{recorded.x, recorded.z};
-    if (by.length() > 1e-5f && by.length() < 1.0f) shift(by);
-    moveAt_ = capsule;
-    moveFacing_ = facing;
-    moveSeen_ = now;
-}
-
-float Walker::reachWeight(double now) const {
-    auto eased = [](double t) {
-        const float c = static_cast<float>(std::clamp(t, 0.0, 1.0));
-        return c * c * (3 - 2 * c);
-    };
-    if (reachStage_ == 1) return eased((now - reachBegin_) / std::max(reachArrive_ - reachBegin_, 1e-3));
-    if (reachStage_ == 2) return 1 - eased((now - riseBegin_) / std::max(riseEnd_ - riseBegin_, 1e-3));
-    return 0;
 }
 
 Pose Walker::sample(double time) const { return stream_.empty() ? standPose() : stream_.sample(time); }

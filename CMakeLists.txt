@@ -1,7 +1,7 @@
 # Linux build of the engine-independent core, its tests and the simulator.
 # The Windows plugin is built by tools/build_plugin.py (MSVC, natively or under Wine).
 cmake_minimum_required(VERSION 3.20)
-project(ImmersiveWalkCore LANGUAGES CXX)
+project(BettererWalkAndRunCore LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 set(ORT_INCLUDE "" CACHE PATH "Directory containing onnxruntime_c_api.h")
-add_library(iw_core STATIC src/core/skeleton.cc src/core/ardy.cc src/core/controller.cc src/core/moves.cc src/core/style.cc
+add_library(iw_core STATIC src/core/skeleton.cc src/core/anchors.cc src/core/ardy.cc src/core/controller.cc
   src/core/ground.cc src/core/posture.cc src/core/retarget.cc src/core/runtime.cc src/core/worker.cc src/core/prompts.cc
   src/core/tokenizer.cc)
 target_include_directories(iw_core PUBLIC include)

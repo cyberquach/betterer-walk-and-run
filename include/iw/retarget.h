@@ -31,6 +31,7 @@ struct Rig {
     int bodyRoot = -1;                       // lowest ancestor of every mapped bone
     float metresPerUnit = 0;                 // model leg length / skeleton leg length
     float ankleRest = 0;                     // reference-pose ankle height, game units
+    float footPitch = 0;                     // degrees this skeleton's foot points further down from ankle to toe than the model's
     bool ok = false;
     // A bone the generated pose hangs from, below the body root. Its place
     // in its parent is held at rest while the body is generated: the game's

@@ -10,12 +10,10 @@
 #include <string>
 #include <vector>
 
-#include "iw/moves.h"
 #include "iw/controller.h"
 #include "iw/ground.h"
 #include "iw/posture.h"
 #include "iw/retarget.h"
-#include "iw/style.h"
 
 using namespace iw;
 
@@ -164,36 +162,31 @@ static void walking() {
     CHECK(jump < 0.08f);  // nothing shown ever leaps
     CHECK(walker.velocity(now).length() < 0.2f);
 
-    // A recorded move is in the stream the moment it is played.
-    if (walker.owning()) {
-        Move move;
-        for (int f = 0; f < 21; ++f) {
+    CHECK(walker.owning());
+}
+
+// Out of a sprint the walk starts at the pace the game left the body at.
+static void momentum() {
+    for (float pace : {0.0f, 4.0f}) {
+        Walker walker;
+        double now = 0;
+        const float dt = 1.0f / 60;
+        Input input;
+        input.active = true;
+        input.move = {0, 1};
+        Request request;
+        for (int f = 0; f < 150; ++f, now += dt) {
             Pose pose = standPose();
-            pose.root.y += 0.5f * static_cast<float>(f) / 20;
-            pose.root.z = 0.05f * f;
-            move.poses.push_back(pose);
-            move.capsule.push_back({0, 0.05f * f});
-            move.yaw.push_back(0);
+            pose.root.z = pace * static_cast<float>(now);
+            walker.observeNative(now, pose);
+            walker.setInput(input);
+            walker.update(now);
         }
-        const Pose before = walker.sample(now);
-        walker.play(move, parkourKind(6), now, {before.root.x, before.root.z}, headingOf(before));
-        CHECK(walker.moving());
-        const Pose mid = walker.sample(now + 0.5);
-        CHECK(mid.root.y > before.root.y + 0.15f);
-        walker.setInput(input);
-        walker.update(now);
-        Request through;
-        CHECK(walker.makeRequest(now, &through));
-        CHECK(through.move && through.kind == Kind::ParkourMedium && through.constraints.count() > 300);
-        // A generation that leaves the ground is refused, and what was planned plays on.
-        std::vector<float> features = slide(through);
-        for (int f = kHistory; f < kWindow; ++f) features[static_cast<size_t>(f) * kFeatures + 1] = 400;
-        const auto rejected = walker.stats().rejected;
-        walker.deliver(through, features.data(), now + 0.1);
-        CHECK(walker.stats().rejected == rejected + 1 && walker.owning());
-        walker.endMove();
-    } else {
-        CHECK(walker.owning());
+        now -= dt;
+        CHECK(walker.makeRequest(now, &request) && request.first);
+        // From a stand the first clip is asked for below walking speed; from a sprint, well above it.
+        if (pace > 0) CHECK(request.velocity.length() > walker.tuning.forwardSpeed + 0.5f && request.velocity.z > 0);
+        else CHECK(request.velocity.length() < walker.tuning.forwardSpeed);
     }
 }
 
@@ -206,8 +199,6 @@ static void prompts() {
         const KindInfo& info = kindInfo(static_cast<Kind>(k));
         CHECK(info.key && *info.key && info.label && *info.label && info.prompt && *info.prompt);
     }
-    CHECK(parkourKind(1) == Kind::ParkourGrab && parkourKind(2) == Kind::ParkourVault && parkourKind(8) == Kind::ParkourHighest);
-    CHECK(parkourKind(99) == Kind::ParkourOther);
 
     const auto dir = std::filesystem::temp_directory_path() / "iw_core_test_prompts";
     std::filesystem::remove_all(dir);
@@ -249,68 +240,6 @@ static void legs() {
         CHECK(after[thigh + 1].z > after[thigh].z);  // the knee bends forward
         CHECK(kneeAngle(after, side) < 170);
     }
-}
-
-static void styling() {
-    Stylist stylist;
-    StyleTuning tuning;
-    tuning.amount = 0;
-    const Pose stand = standPose();
-    CHECK(worst(stylist.apply(stand, {}, 1.0f / 60, tuning), stand) < 1e-4f);
-
-    // Walking on the spot: each foot is lifted, carried and set down in turn.
-    // The styled feet land closer together, and a planted foot stays put.
-    tuning.amount = 1;
-    stylist.reset();
-    const Positions base = positionsOf(stand);
-    float gapPlain = 0, gapStyled = 0, slid = 0;
-    Vec3 planted[2];
-    int count = 0;
-    for (int f = 0; f < 600; ++f) {
-        const float phase = static_cast<float>(f) / 60 * 2 * kPi;  // one stride a second
-        Pose pose = stand;
-        pose.root.z = 0.8f * static_cast<float>(f) / 60;
-        pose.root.y -= 0.06f;  // knees soft enough that every step is within reach
-        Vec3 ankle[2];
-        for (int side = 0; side < 2; ++side) {
-            const float p = phase + (side ? kPi : 0.0f);
-            const int foot = side ? kRightFoot : kLeftFoot;
-            // Stance: the foot stays on the ground while the hips pass over; swing: it is carried forward.
-            const float cycle = p / (2 * kPi) - std::floor(p / (2 * kPi));
-            const bool stance = cycle < 0.6f;
-            const float along = stance ? 0.24f - 0.8f * cycle : -0.24f + 1.2f * (cycle - 0.6f);
-            ankle[side] = {base[foot].x, base[foot].y + (stance ? 0.0f : 0.08f * std::sin((cycle - 0.6f) / 0.4f * kPi)), pose.root.z + along};
-            solveLeg(&pose, side, ankle[side]);
-        }
-        const Pose styled = stylist.apply(pose, {0, 0.8f}, 1.0f / 60, tuning);
-        CHECK(finite(styled));
-        if (f < 300) continue;
-        const Positions a = positionsOf(pose), b = positionsOf(styled);
-        gapPlain += std::fabs(a[kLeftFoot].x - a[kRightFoot].x);
-        gapStyled += std::fabs(b[kLeftFoot].x - b[kRightFoot].x);
-        ++count;
-        for (int side = 0; side < 2; ++side) {
-            const float p = phase + (side ? kPi : 0.0f);
-            const float cycle = p / (2 * kPi) - std::floor(p / (2 * kPi));
-            const int foot = side ? kRightFoot : kLeftFoot;
-            if (cycle > 0.1f && cycle < 0.5f) slid = std::max(slid, (b[foot] - planted[side]).length());
-            if (cycle <= 0.1f || cycle >= 0.5f) planted[side] = b[foot];
-        }
-    }
-    gapPlain /= static_cast<float>(count);
-    gapStyled /= static_cast<float>(count);
-    std::printf("styled walk: ankle gap %.3f -> %.3f m, planted foot slid %.4f m\n", gapPlain, gapStyled, slid);
-    CHECK(gapStyled < gapPlain - 0.05f);
-    CHECK(gapStyled > 0.05f);     // never crossing over
-    CHECK(slid < 0.012f);
-    CHECK(std::fabs(stylist.lastDrop()) <= tuning.hipDrop + 0.1f);
-
-    // Standing: the feet do not creep together under a still body.
-    stylist.reset();
-    Pose first = stylist.apply(stand, {}, 1.0f / 60, tuning), later = first;
-    for (int f = 0; f < 240; ++f) later = stylist.apply(stand, {}, 1.0f / 60, tuning);
-    const Positions a = positionsOf(first), b = positionsOf(later);
-    for (int foot : {kLeftFoot, kRightFoot}) CHECK((a[foot] - b[foot]).length() < 0.01f);
 }
 
 static void ground() {
@@ -527,41 +456,6 @@ void carriage() {
     std::printf("carriage: crouch lowers hips %.2f m, climb leans %.0f degrees\n", before[kHips].y - low[kHips].y, hill.lastLean());
 }
 
-// A move of the game's, recorded onto the model's grid and read back.
-static void moves() {
-    MoveRecorder recorder;
-    const float yaw = 0.8f;
-    const Vec2 origin{3, -2};
-    recorder.begin(10.0, origin, yaw);
-    // The capsule walks a metre the way it faces over a second, at 60 frames
-    // a second, the body a little ahead of it and rising.
-    for (int f = 0; f <= 60; ++f) {
-        const float t = static_cast<float>(f) / 60;
-        const Vec2 capsule = origin + headingDir(yaw) * t;
-        Pose pose = placed(standPose(), yaw, capsule + headingDir(yaw) * 0.1f);
-        pose.root.y += 0.3f * t;
-        recorder.add(10.0 + t, pose, capsule, yaw);
-    }
-    Move move;
-    CHECK(recorder.finish(&move));
-    CHECK(move.usable() && move.poses.size() == 21);
-    CHECK(std::fabs(move.capsule.back().x) < 1e-3f && std::fabs(move.capsule.back().z - 1) < 1e-3f);
-    CHECK(std::fabs(move.poses.back().root.z - 1.1f) < 1e-3f && std::fabs(move.poses.back().root.x) < 1e-3f);
-    CHECK(std::fabs(move.poses.back().root.y - standPose().root.y - 0.3f) < 1e-3f);
-    CHECK(std::fabs(wrapAngle(headingOf(move.poses[10]))) < 1e-3f);
-    const auto file = std::filesystem::temp_directory_path() / "iw_core_test_move.iwm";
-    Move back;
-    CHECK(move.save(file) && back.load(file));
-    CHECK(back.poses.size() == move.poses.size() && std::fabs(back.pose(0.5).root.z - move.pose(0.5).root.z) < 1e-5f);
-    std::filesystem::remove(file);
-    // A recording with frames missing is not a record of the move.
-    recorder.begin(0, {}, 0);
-    for (int f = 0; f <= 60; ++f)
-        if (f < 20 || f > 40) recorder.add(f / 60.0, standPose(), {}, 0);
-    CHECK(!recorder.finish(&move));
-    std::printf("moves: a second of the game's poses recorded as %zu frames\n", back.poses.size());
-}
-
 // core_test --tokens TOKENIZER.bin PROMPTS.txt: one line of ids and pool
 // weights per prompt, for tools to compare with the reference tokeniser.
 static int tokens(const char* tokenizerFile, const char* promptFile) {
@@ -622,12 +516,11 @@ int main(int argc, char** argv) {
     coding();
     walking();
     legs();
-    styling();
     ground();
     retarget();
     carriage();
+    momentum();
     prompts();
-    moves();
     if (failures) return std::printf("%d checks failed\n", failures), 1;
     std::printf("all core tests passed\n");
     return 0;

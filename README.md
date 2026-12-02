@@ -1,12 +1,11 @@
-# Immersive Walk
+# Betterer Walk and Run
 
 An SKSE plugin for Skyrim SE/AE. In third person and outside combat, the
 player's standing, walking, running and sneaking are generated at runtime by
 NVIDIA's [ARDY](https://github.com/nv-tlabs/ardy) model
 (ARDY-Core-RP-20FPS-Horizon40) instead of played from the game's animations,
 and the character controller follows the generated motion. Every kind of
-movement is generated under a sentence that can be changed in game. A styling
-pass gives the walk a feminine flavour.
+movement is generated under a sentence that can be changed in game.
 
 ## How it works
 
@@ -31,12 +30,8 @@ pass gives the walk a feminine flavour.
   `Baker` bakes in game: `src/core/tokenizer.cc` is the Llama 3 tokeniser in
   C++, and the encoder is an ONNX graph run on the CPU, loaded for the work
   and let go of afterwards. Generation stays on the GPU meanwhile.
-- `src/core/style.cc` narrows the track, adds pelvis drop, turn and shift,
-  keeps the chest level and brings the arms in, then re-solves the legs so the
-  feet stay planted.
 - `src/core/posture.cc` is the carriage: lean, shoulder movement, effort on
-  slopes, the sneak's crouch (until the sneak sentences are baked), and the
-  reach for things picked up.
+  slopes, and the sneak's crouch (until the sneak sentences are baked).
 - `src/core/ground.cc` stands the feet on the ground measured by rays under
   each foot, and lets the hips follow.
 - `src/core/retarget.cc` maps between the model's skeleton and the game's.
@@ -45,17 +40,8 @@ pass gives the walk a feminine flavour.
   (input, walk-mode test, rays), and the Status, Settings and Prompts pages in
   SKSE Menu Framework.
 
-Other mods' moves are handled two ways. Beam Walking Assist's balancing and
-SkyParkour's slides are left to those mods: the body is handed back while
-they play. SkyParkour's climbs, vaults and steps are recorded from the game
-the first time each kind plays (`SKSE/Plugins/ImmersiveWalk/moves/*.iwm`).
-From then on the record is put in the stream the moment the move begins, so
-the body follows it from the first frame, and ARDY generates through it:
-constrained to the record's path on every frame and to whole poses of it
-every few, under the sentence for that kind of ledge. What it generates
-replaces the record as it arrives, and a generation that strays is dropped
-in favour of the record. The capsule stays SkyParkour's to move.
-`sim --move FILE SECONDS` plays a record without the game.
+Other mods' own movement is left to them: while Beam Walking Assist balances
+or SkyParkour climbs, vaults or slides, the body is handed back to the game.
 
 ## Building
 
@@ -77,12 +63,13 @@ gigabytes):
     tools/bake_prompts.py models/text_encoder models/prompts "A person ..."   # bake sentences off line
 
 The plugin and the install archive (MSVC, natively or under Wine; see the
-docstring for the dependency layout; `IW_TEXT_ENCODER=1` puts the encoder in
-the archive):
+docstring for the dependency layout). The text encoder goes in an optional
+archive of its own, `dist/BettererWalkAndRun-TextEncoder.zip`, installed next to
+the mod; only with it can sentences be changed in game:
 
     tools/build_plugin.py package
 
-Or `./release.sh` for `dist/ImmersiveWalk-<version>.zip`.
+Or `./release.sh` for `dist/BettererWalkAndRun-<version>.zip`.
 
 ## Status
 

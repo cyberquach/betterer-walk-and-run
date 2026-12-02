@@ -19,6 +19,13 @@ public:
         std::filesystem::path directory, library;  // the ARDY graphs; the onnxruntime library
         bool gpu = true, allowCpu = true;
         int adapter = 0, cpuThreads = 4;
+        // Each kind's clip (iw/anchors.h) is generated here while nothing
+        // else is asked, into `anchors`, and kept in `anchorCache`.
+        AnchorBank* anchors = nullptr;
+        std::filesystem::path anchorCache;
+        // Clips are made only while keepBaking() is being called, and with a
+        // breath between generations: the graphics card is the game's first.
+        bool bakeWhenTold = false;
     };
     // Runs on the worker thread; `features` ([80][330]) is null when generation failed.
     using Done = std::function<void(const Request&, const float* features)>;
@@ -27,6 +34,20 @@ public:
     Worker(Options options, const PromptBank* bank, Done done, Log log);
     ~Worker();
     void submit(const Request& request);
+    // The speeds the clips are generated at; a clip made at another is made again.
+    void setGaits(const Tuning& walking, float runSpeed, float sneakPace);
+    // Says the game is playing steadily and has the time to spare for a clip
+    // to be made. Good for half a second; see Options::bakeWhenTold.
+    void keepBaking();
+    // Clips made or read so far, and the kind being made now, if any.
+    int anchorsMade() const { return anchorsMade_; }
+    int anchorBaking() const { return anchorBaking_; }
+    // The clips being made: how many were wanted when the making began, how
+    // many of those are still to come (the one under way among them), and
+    // how far through that one is, 0..1.
+    int anchorBatch() const { return anchorBatch_; }
+    int anchorsLeft() const { return anchorsLeft_; }
+    float anchorProgress() const { return anchorProgress_; }
     bool ready() const { return ready_; }
     bool failed() const { return failed_; }
     bool usesGpu() const { return gpu_; }
@@ -42,6 +63,9 @@ public:
 private:
     void run();
     bool generate(const Request& request, std::vector<float>* features);
+    bool serve(std::vector<float>* features);
+    bool bakeNext(std::vector<float>* features);
+    bool mayBake() const;
     Options options_;
     const PromptBank* bank_;
     Done done_;
@@ -52,6 +76,15 @@ private:
     std::mutex mutex_;
     std::condition_variable wake_;
     std::optional<Request> waiting_;
+    Tuning walking_;
+    float runSpeed_ = 3.0f, sneakPace_ = 1.0f;
+    bool gaits_ = false;
+    std::array<std::string, kKinds> anchorFiles_;  // what each kind's clip was made for, or failed for
+    std::array<float, kKinds> anchorSpeeds_{};
+    int consecutiveFailures_ = 0;
+    std::atomic<int> anchorsMade_{0}, anchorBaking_{-1}, anchorBatch_{0}, anchorsLeft_{0};
+    std::atomic<float> anchorProgress_{0};
+    std::atomic<std::int64_t> bakeTold_{-1000000};  // milliseconds on the steady clock
     std::atomic<bool> ready_{false}, failed_{false}, gpu_{false}, stop_{false};
     std::atomic<std::uint64_t> generated_{0}, failures_{0};
     std::atomic<float> lastMs_{0}, averageMs_{0}, warmupMs_{0}, loadSeconds_{0};

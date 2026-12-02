@@ -12,11 +12,13 @@ namespace {
 constexpr KindInfo kInfo[kKinds] = {
     {"Stand", "Standing", "A person comes to a natural stop and stands comfortably, breathing softly and subtly shifting their weight."},
     {"Turn", "Turning on the spot", "A person turns in place with small balanced steps, shifting weight between their feet, then stands comfortably."},
-    {"Walk", "Walking forward", "A person walks forward with a graceful feminine gait, light steps and gentle hip sway."},
+    {"Walk", "Walking forward", "A person walks forwards."},
     {"WalkBack", "Walking backward", "A person walks backward carefully with small steps."},
     {"WalkLeft", "Stepping left", "A person steps sideways to their left while facing forward."},
     {"WalkRight", "Stepping right", "A person steps sideways to their right while facing forward."},
-    {"Run", "Running forward", "A person jogs forward at a steady pace with relaxed arms."},
+    {"StairsUp", "Walking up stairs", "A person walks up a flight of stairs."},
+    {"StairsDown", "Walking down stairs", "A person walks down a flight of stairs."},
+    {"Run", "Running forward", "A person jogs forward."},
     {"RunBack", "Running backward", "A person moves backward quickly with short, light steps."},
     {"RunLeft", "Running left", "A person shuffles quickly sideways to their left while facing forward."},
     {"RunRight", "Running right", "A person shuffles quickly sideways to their right while facing forward."},
@@ -27,30 +29,12 @@ constexpr KindInfo kInfo[kKinds] = {
     {"SneakLeft", "Sneaking left", "A person in a low crouch creeps sideways to their left with careful steps."},
     {"SneakRight", "Sneaking right", "A person in a low crouch creeps sideways to their right with careful steps."},
     {"SneakRun", "Sneaking fast", "A person hurries forward in a low crouch with quick, quiet steps."},
-    {"PickUp", "Picking something up", "A person bends down and reaches with one hand to pick something up."},
-    {"Rise", "Standing back up", "A person straightens up from bending down and stands relaxed."},
-    {"ParkourFailed", "SkyParkour: failed climb", "A person jumps up to grab a high ledge, fails to pull themselves up and drops back down."},
-    {"ParkourGrab", "SkyParkour: ledge grab", "A person catches a ledge with both hands in mid-air and pulls themselves up onto it."},
-    {"ParkourVault", "SkyParkour: vault", "A person vaults over a waist-high obstacle, placing one hand on it and swinging their legs over."},
-    {"ParkourStepLow", "SkyParkour: low step", "A person steps up onto a low step and keeps going."},
-    {"ParkourStepHigh", "SkyParkour: high step", "A person takes a big step up onto a knee-high platform."},
-    {"ParkourLow", "SkyParkour: low climb", "A person puts their hands on a waist-high ledge and climbs up onto it."},
-    {"ParkourMedium", "SkyParkour: medium climb", "A person grabs a chest-high ledge with both hands and climbs up onto it."},
-    {"ParkourHigh", "SkyParkour: high climb", "A person reaches up, grabs a ledge at head height and pulls themselves up onto it."},
-    {"ParkourHighest", "SkyParkour: highest climb", "A person jumps up, grabs a ledge high above their head and pulls themselves up onto it."},
-    {"ParkourOther", "SkyParkour: anything else", "A person climbs over an obstacle using their hands and feet."},
 };
 
 std::uint32_t rotr(std::uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
 }  // namespace
 
 const KindInfo& kindInfo(Kind kind) { return kInfo[std::clamp(static_cast<int>(kind), 0, kKinds - 1)]; }
-
-Kind parkourKind(int ledge) {
-    // SkyParkour's ParkourType: 0 failed, 1 grab, 2 vault, 3 and 4 steps, 5 to 8 climbs by height.
-    if (ledge < 0 || ledge > 8) return Kind::ParkourOther;
-    return static_cast<Kind>(static_cast<int>(Kind::ParkourFailed) + ledge);
-}
 
 std::string sha256(const std::string& text) {
     static constexpr std::uint32_t k[64] = {
@@ -143,8 +127,7 @@ void PromptBank::resolve(Slot* slot, Kind kind) {
     if (slot->embedding.empty()) {
         // Better a near sentence than none: walking's for anything on the
         // move, standing's for the rest.
-        const int k = static_cast<int>(kind);
-        const bool still = kind == Kind::Stand || kind == Kind::Turn || kind == Kind::SneakStand || kind == Kind::SneakTurn || k >= static_cast<int>(Kind::PickUp);
+        const bool still = kind == Kind::Stand || kind == Kind::Turn || kind == Kind::SneakStand || kind == Kind::SneakTurn;
         state = State::Fallback;
         if (!still) read(kindInfo(Kind::Walk).prompt, &slot->embedding);
         if (slot->embedding.empty()) read(kindInfo(Kind::Stand).prompt, &slot->embedding);
@@ -260,6 +243,25 @@ std::string Baker::status() const {
     return status_;
 }
 
+Baker::Progress Baker::progress() const {
+    std::lock_guard lock(mutex_);
+    Progress now = progress_;
+    if (now.stage != Progress::Stage::Idle) now.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - stepBegan_).count();
+    return now;
+}
+
+float Baker::Progress::fraction() const {
+    if (stage == Stage::Idle || total <= 0) return 0;
+    // A step with nothing to compare it to creeps toward its end and never
+    // claims to be there; one that has been timed runs at that pace.
+    const float pace = expected > 0 ? expected : 20.0f;
+    const float step = std::min(expected > 0 ? seconds / pace : 1.0f - std::exp(-seconds / pace), 0.95f);
+    // Loading comes before the first sentence and is counted as one more step.
+    const float steps = static_cast<float>(total) + 1.0f;
+    const float at = stage == Stage::Loading ? step : 1.0f + static_cast<float>(done) + step;
+    return std::clamp(at / steps, 0.0f, 1.0f);
+}
+
 void Baker::run() {
     auto say = [this](std::string text, bool log) {
         if (log) log_(text);
@@ -289,24 +291,43 @@ void Baker::run() {
             if (stop_) return;
             poked_ = false;
         }
+        int done = 0;
+        auto step = [&](Progress::Stage stage, const std::string& sentence) {
+            std::lock_guard lock(mutex_);
+            const auto now = std::chrono::steady_clock::now();
+            // The step that ends here is the measure of the next one like it.
+            const float took = std::chrono::duration<float>(now - stepBegan_).count();
+            if (progress_.stage == Progress::Stage::Loading && stage == Progress::Stage::Encoding) loadSeconds_ = took;
+            if (progress_.stage == Progress::Stage::Encoding && stage != Progress::Stage::Loading) encodeSeconds_ = took;
+            stepBegan_ = now;
+            progress_.stage = stage;
+            progress_.done = done;
+            progress_.total = stage == Progress::Stage::Idle ? 0 : std::max(progress_.total, done + bank_->pendingCount());
+            progress_.expected = stage == Progress::Stage::Loading ? loadSeconds_ : encodeSeconds_;
+            progress_.text = sentence;
+        };
         while (!stop_ && bank_->pending(&text) && text != failedText) {
             working_ = true;
             const auto begin = std::chrono::steady_clock::now();
             if (!encoder.loaded()) {
+                step(Progress::Stage::Loading, text);
                 say("loading the text encoder", false);
                 if (!encoder.load(options_.model, options_.library, options_.cpuThreads)) {
+                    step(Progress::Stage::Idle, {});
                     say(encoder.status(), true);
                     available_ = false;
                     working_ = false;
                     return;
                 }
             }
+            step(Progress::Stage::Encoding, text);
             say("encoding: " + text, false);
             std::vector<std::int64_t> ids;
             std::vector<float> pool, embedding;
             if (tokenizer.encode(text, &ids, &pool) && encoder.encode(ids, pool, &embedding)) {
                 bank_->store(text, embedding);
                 ++baked_;
+                ++done;
                 lastSeconds_ = std::chrono::duration<float>(std::chrono::steady_clock::now() - begin).count();
                 log_("baked the sentence \"" + text + "\" in " + std::to_string(static_cast<int>(lastSeconds_ * 10) / 10.0f).substr(0, 5) + " s on the CPU");
             } else {
@@ -315,6 +336,7 @@ void Baker::run() {
             }
         }
         // Gigabytes: not kept for a sentence that may never come.
+        step(Progress::Stage::Idle, {});
         encoder.unload();
         working_ = false;
         if (failedText.empty()) say("idle", false);

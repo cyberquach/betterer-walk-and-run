@@ -3,10 +3,12 @@
 // plugin runs every frame. Prints what a person would otherwise have to
 // judge by eye, and can dump every frame for tools/view.py.
 //
-//   sim MODELS_DIR LIBONNXRUNTIME [--prompts DIR] [--script tour|forward|forwardrun|steer|run|reach|sneak]
-//       [--ground flat|ramp|stairs] [--latency S|real] [--fps N] [--style A] [--run-speed V]
-//       [--always] [--crouch] [--hunched] [--threads N] [--dump FILE] [--move FILE SECONDS] [--move-kind LEDGE]
-//       [--make-move FILE] [--stand FILE] [--prompt KIND "sentence"] [--guidance TEXT PATH POSE]
+//   sim MODELS_DIR LIBONNXRUNTIME [--prompts DIR] [--script tour|forward|forwardrun|steer|run|sneak]
+//       [--ground flat|ramp|stairs|stairsdown] [--latency S|real] [--fps N] [--run-speed V]
+//       [--always] [--crouch] [--hunched] [--threads N] [--dump FILE]
+//       [--stand FILE] [--prompt KIND "sentence"] [--guidance TEXT PATH]
+//       [--anchors off|DIR] [--anchor SECONDS EVERY]
+// Other scripts: long, longrun, sneakexit, mixed, cycle (walk, stop, run, over and over).
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -19,7 +21,6 @@
 #include "iw/ground.h"
 #include "iw/runtime.h"
 #include "iw/posture.h"
-#include "iw/style.h"
 
 using namespace iw;
 
@@ -43,21 +44,39 @@ const std::vector<Segment> kTour = {
 const std::vector<Segment> kRun = {{"stand", 0.6f, {0, 0}, 0}, {"run forward", 8.0f, {0, 1}, 0}, {"run turn 90", 4.0f, {0, 1}, 90},
                                    {"run strafe", 4.0f, {1, 0}, 90}, {"run back", 4.0f, {0, -1}, 90}, {"forward", 4.0f, {0, 1}, 90},
                                    {"run forward", 4.0f, {0, 1}, 90}, {"stop", 3.0f, {0, 0}, 90}};
-// Walk up to something on the ground, pick it up, walk on.
-const std::vector<Segment> kReach = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"stop", 1.5f, {0, 0}, 0},
-                                     {"reach", 1.4f, {0, 0}, 0}, {"stop", 2.0f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}};
 // Sneaking: the same walk, carried crouched.
 const std::vector<Segment> kSneak = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"sneak forward", 6.0f, {0, 1}, 0},
                                      {"sneak stop", 3.0f, {0, 0}, 0}, {"sneak turn 90", 4.0f, {0, 1}, 90}, {"forward", 4.0f, {0, 1}, 90}};
+// For what builds up: a minute of one gait, and going in and out of others.
+const std::vector<Segment> kLong = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 60.0f, {0, 1}, 0}};
+const std::vector<Segment> kLongRun = {{"stand", 0.6f, {0, 0}, 0}, {"run forward", 40.0f, {0, 1}, 0}};
+const std::vector<Segment> kSneakExit = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 4.0f, {0, 1}, 0}, {"sneak forward", 8.0f, {0, 1}, 0}, {"forward", 16.0f, {0, 1}, 0}};
+const std::vector<Segment> kMixed = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 6.0f, {0, 1}, 0}, {"run forward", 6.0f, {0, 1}, 0}, {"stop", 3.0f, {0, 0}, 0},
+                                     {"forward", 6.0f, {0, 1}, 90}, {"strafe", 4.0f, {1, 0}, 90}, {"run forward", 6.0f, {0, 1}, 0},
+                                     {"backward", 4.0f, {0, -1}, 0}, {"stop", 3.0f, {0, 0}, 0}, {"forward", 20.0f, {0, 1}, 0}};
+std::vector<Segment> cycles(int count) {
+    std::vector<Segment> out;
+    for (int i = 0; i < count; ++i)
+        for (const Segment& s : {Segment{"forward", 4.0f, {0, 1}, 0}, Segment{"stop", 2.0f, {0, 0}, 0}, Segment{"run forward", 4.0f, {0, 1}, 0}, Segment{"stop", 2.0f, {0, 0}, 0},
+                                 Segment{"forward", 3.0f, {0, 1}, 0}, Segment{"run forward", 3.0f, {0, 1}, 0}, Segment{"stop", 2.0f, {0, 0}, 0}})
+            out.push_back(s);
+    return out;
+}
+const std::vector<Segment> kCycle = cycles(5);
 const std::vector<Segment> kForwardRun = {{"stand", 0.6f, {0, 0}, 0}, {"run forward", 14.0f, {0, 1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 const std::vector<Segment> kForward = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 12.0f, {0, 1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 // Mouse steering: the facing sweeps while walking.
+// Looking sharply somewhere else while walking: the camera sweeps a quarter turn in under half a second, or snaps.
+const std::vector<Segment> kFlick = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"sweep", 0.4f, {0, 1}, 90}, {"forward", 3.6f, {0, 1}, 90},
+                                     {"sweep", 0.3f, {0, 1}, -30}, {"forward", 3.7f, {0, 1}, -30}, {"forward", 4.0f, {0, 1}, 60},
+                                     {"sweep", 0.6f, {0, 1}, 240}, {"forward", 3.4f, {0, 1}, 240}};
 const std::vector<Segment> kSteer = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"sweep", 8.0f, {0, 1}, 360}, {"forward", 3.0f, {0, 1}, 360}};
 
 float terrain(const std::string& kind, Vec2 at) {
     if (kind == "ramp") return at.z > 2 ? 0.25f * (at.z - 2) : 0;  // 25% grade from two metres on
     // "grade8", "grade-12": that many percent from two metres on.
     if (kind.rfind("grade", 0) == 0) return at.z > 2 ? std::strtof(kind.c_str() + 5, nullptr) * 0.01f * (at.z - 2) : 0;
+    if (kind == "stairsdown") return at.z > 2 ? -0.17f * std::floor((at.z - 2) / 0.30f + 1) : 0;
     if (kind == "stairs") return at.z > 2 ? 0.17f * std::floor((at.z - 2) / 0.30f + 1) : 0;  // 17 cm risers, 30 cm treads
     return 0;
 }
@@ -82,28 +101,11 @@ bool generate(ArdyRuntime& runtime, const PromptBank& bank, const Request& reque
     input.constraintGuidance = request.constraintGuidance;
     input.text.assign(kTextWidth, 0.0f);
     if (!bank.embedding(request.kind, input.text.data())) input.textGuidance = 0;
-    else if ((request.move || request.reach || request.rise) && bank.state(request.kind) != PromptBank::State::Ready) input.textGuidance = 0;
     input.noise.resize(kNoiseValues);
     for (float& value : input.noise) value = normal(random);
     return runtime.generate(input, features);
 }
 
-// A stand-in for a recorded climb: up onto something `height` high and a
-// metre on, over a second and a half.
-Move madeMove(float height) {
-    Move move;
-    const int frames = 31;
-    for (int f = 0; f < frames; ++f) {
-        const float t = static_cast<float>(f) / (frames - 1), eased = smoothstep(t);
-        Pose pose = standPose();
-        pose.root.z = eased * 1.0f;
-        pose.root.y += std::sin(t * kPi) * 0.15f * height;
-        move.poses.push_back(pose);
-        move.capsule.push_back({0, eased * 1.0f});
-        move.yaw.push_back(0);
-    }
-    return move;
-}
 
 void writePose(std::ofstream& out, const Pose& pose) {
     const Positions p = positionsOf(pose);
@@ -115,17 +117,15 @@ void writePose(std::ofstream& out, const Pose& pose) {
 int main(int argc, char** argv) {
     if (argc < 3) return std::printf("usage: sim MODELS_DIR LIBONNXRUNTIME [options]\n"), 2;
     bool realLatency = false;
-    std::string promptDir = "models/prompts", standOut, makeMove;
-    int moveLedge = 6;
+    std::string promptDir = "models/prompts", standOut;
     std::vector<std::pair<std::string, std::string>> sentences;
-    float latency = 0.3f, styleAmount = 0.0f, fps = 60, runSpeed = 4.2f;
+    float latency = 0.3f, fps = 60, runSpeed = 4.2f;
     bool crouch = false, hunched = false, always = false;
+    std::string anchorDir;  // "off": no clips; a directory: clips kept there
     Tuning walker0;
     PostureTuning carriage;
     std::string ground = "flat", script = "tour", dump;
     float walkSpeed = 0;
-    std::string moveFile;
-    float moveAt = 0, moveScale = 1;  // the capsule travels this share of what the record has
     int threads = 4;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
@@ -133,14 +133,14 @@ int main(int argc, char** argv) {
         if (a == "--latency") { const std::string v = next(); if (v == "real") realLatency = true; else latency = std::stof(v); }
         else if (a == "--prompts") promptDir = next();
         else if (a == "--stand") standOut = next();
-        else if (a == "--make-move") makeMove = next();
-        else if (a == "--move-kind") moveLedge = std::stoi(next());
         else if (a == "--prompt") { const std::string k = next(); sentences.push_back({k, next()}); }
-        else if (a == "--guidance") { walker0.textGuidance = std::stof(next()); walker0.pathGuidance = std::stof(next()); walker0.poseGuidance = std::stof(next()); }
+        else if (a == "--guidance") { walker0.textGuidance = std::stof(next()); walker0.pathGuidance = std::stof(next()); }
+        else if (a == "--anchors") anchorDir = next();
+        else if (a == "--anchor") { walker0.anchorSeconds = std::stof(next()); walker0.anchorEvery = std::stof(next()); }
+        else if (a == "--turn-lead") walker0.turnLead = std::stof(next());
+        else if (a == "--stairs-at") walker0.stairsAt = std::stof(next());
         else if (a == "--ahead") walker0.keepAhead = std::stof(next());
         else if (a == "--waypoints") walker0.waypointFrames = std::stoi(next());
-        else if (a == "--keyframes") walker0.keyframeFrames = std::stoi(next());
-        else if (a == "--style") styleAmount = std::stof(next());
         else if (a == "--fps") fps = std::stof(next());
         else if (a == "--run-speed") runSpeed = std::stof(next());
         else if (a == "--crouch") crouch = true;
@@ -150,15 +150,12 @@ int main(int argc, char** argv) {
         else if (a == "--always") always = true;
         else if (a == "--accel") { walker0.accelHalflife = std::stof(next()); walker0.decelHalflife = walker0.accelHalflife * 0.67f; }
         else if (a == "--ground") ground = next();
-        else if (a == "--move") { moveFile = next(); moveAt = std::stof(next()); }
-        else if (a == "--move-scale") moveScale = std::stof(next());
         else if (a == "--walk-speed") walkSpeed = std::stof(next());
         else if (a == "--script") script = next();
         else if (a == "--dump") dump = next();
         else if (a == "--threads") threads = std::stoi(next());
         else return std::printf("unknown option %s\n", a.c_str()), 2;
     }
-    if (!makeMove.empty()) return madeMove(1.0f).save(makeMove) ? 0 : (std::printf("cannot write %s\n", makeMove.c_str()), 1);
     ArdyRuntime runtime;
     if (!runtime.load(argv[1], argv[2], false, 0, false, threads)) return std::printf("%s\n", runtime.status().c_str()), 1;
     PromptBank bank;
@@ -203,30 +200,32 @@ int main(int argc, char** argv) {
         return std::printf("standing pose written to %s (hips %.3f m up)\n", standOut.c_str(), stand.root.y), 0;
     }
 
-    const std::vector<Segment>& segments = script == "forward" ? kForward : script == "steer" ? kSteer : script == "run" ? kRun : script == "reach" ? kReach : script == "forwardrun" ? kForwardRun : script == "sneak" ? kSneak : kTour;
+    const std::vector<Segment>& segments = script == "long" ? kLong : script == "longrun" ? kLongRun : script == "sneakexit" ? kSneakExit : script == "mixed" ? kMixed : script == "cycle" ? kCycle : script == "flick" ? kFlick : script == "forward" ? kForward : script == "steer" ? kSteer : script == "run" ? kRun : script == "forwardrun" ? kForwardRun : script == "sneak" ? kSneak : kTour;
     Walker walker;
     walker.tuning = walker0;
-    Stylist stylist;
+    // Each kind's clip, generated the first time the kind is asked for, as
+    // the plugin's worker does in the background.
+    AnchorBank anchors;
+    std::array<bool, kKinds> anchorTried{};
+    if (anchorDir != "off") walker.anchors = &anchors;
+    auto ensureAnchor = [&](Kind kind) {
+        if (anchorDir == "off" || !anchored(kind) || anchorTried[static_cast<size_t>(kind)]) return;
+        anchorTried[static_cast<size_t>(kind)] = true;
+        Anchor anchor;
+        const Gaits gaits{&walker0, runSpeed, 1.0f};
+        const float speed = anchorSpeed(kind, gaits);
+        const std::filesystem::path file = anchorDir.empty() ? std::filesystem::path() : std::filesystem::path(anchorDir) / anchorFile(kind, bank.text(kind));
+        if (!file.empty() && anchor.load(file) && std::fabs(anchor.speed - speed) <= 0.1f * std::max(speed, 0.5f)) return anchors.set(kind, std::move(anchor));
+        const bool ok = bakeAnchor(kind, gaits, [&](const Request& request, std::vector<float>* features) { return generate(runtime, bank, request, features); }, &anchor);
+        std::printf("clip for %s: %s, %zu poses at %.2f m/s\n", kindInfo(kind).key, ok ? "generated" : "FAILED", anchor.poses.size(), anchor.speed);
+        if (!ok) return;
+        if (!file.empty()) anchor.save(file);
+        anchors.set(kind, std::move(anchor));
+    };
     FootGround feet;
-    // A recorded move played at a set moment, as the plugin plays a climb.
-    Move move;
-    if (!moveFile.empty()) {
-        std::string error;
-        if (!move.load(moveFile, &error)) return std::printf("%s: %s\n", moveFile.c_str(), error.c_str()), 1;
-    }
-    bool movePlayed = false, wasMoving = false;
-    double moveBegan = 0;
-    float moveError = 0, moveWorst = 0, moveEnd = -1, moveHigh = 0;
-    int moveFrames = 0;
-    float moveFacing = 0;
-    Vec2 moveFrom;
     float hipOffLow = 1e9f, hipOffHigh = -1e9f;  // how far the ground moved the hips
     Posture posture;
     const Tuning walking;
-    float handMiss = -1, reachLow = 9, reachSlide = 0;
-    int reachHand = 1;
-    StyleTuning style;
-    style.amount = styleAmount;
     std::ofstream out;
     if (!dump.empty()) out.open(dump, std::ios::binary);
 
@@ -260,6 +259,10 @@ int main(int argc, char** argv) {
             input.move = segment.move;
             input.facing = facing;
             input.active = true;
+            if (segment.move.length() > 0.1f) {
+                const Vec2 forward = headingDir(facing), way = (forward * segment.move.z + Vec2{-forward.z, forward.x} * segment.move.x).normalized();
+                input.slope = terrain(ground, capsule + way * 0.5f) - terrain(ground, capsule - way * 0.5f);
+            }
             // Speeds as the plugin sets them: running, sneaking, and slower on a slope.
             const bool running = std::strncmp(segment.name, "run", 3) == 0;
             const bool sneaking = std::strncmp(segment.name, "sneak", 5) == 0;
@@ -270,18 +273,6 @@ int main(int argc, char** argv) {
             walker.tuning.backSpeed = (running ? runSpeed * 0.6f : walking.backSpeed) * pace;
             walker.tuning.strafeSpeed = (running ? runSpeed * 0.75f : walking.strafeSpeed) * pace;
             walker.setInput(input);
-            const bool reaching = std::strcmp(segment.name, "reach") == 0 && f < frames * 0.75f;
-            static Vec3 object;
-            if (walker.owning() && !walker.reaching()) {
-                const Pose here = walker.sample(now);
-                const float yaw = headingOf(here);
-                object = Vec3{here.root.x, 0.05f, here.root.z} + Vec3{std::sin(yaw), 0, std::cos(yaw)} * 0.45f + Vec3{std::cos(yaw), 0, -std::sin(yaw)} * -0.15f;
-                if (reaching) {
-                    const Pose standing = placed(standPose(), yaw, here.rootXZ());
-                    walker.reach(reachPose(standing, object, &reachHand), standing);
-                }
-            }
-            if (!reaching && walker.reaching()) walker.endReach();
             // Deliveries the "worker" has finished by now.
             for (size_t i = 0; i < flights.size();) {
                 if (flights[i].due > now) { ++i; continue; }
@@ -289,14 +280,8 @@ int main(int argc, char** argv) {
                 else walker.failed(flights[i].request, now);
                 flights.erase(flights.begin() + static_cast<std::ptrdiff_t>(i));
             }
-            if (move.usable() && !movePlayed && now >= moveAt && walker.owning()) {
-                walker.play(move, parkourKind(moveLedge), now, capsule, facing);
-                movePlayed = true;
-                moveBegan = now;
-                moveFacing = facing;
-                moveFrom = capsule;
-            }
             walker.update(now);
+            ensureAnchor(walker.wantedKind());
             Request request;
             if (walker.makeRequest(now, &request)) {
                 Pending flight;
@@ -316,59 +301,26 @@ int main(int argc, char** argv) {
                 Pose idle = placed(standPose(), facing, capsule);
                 if (hunched) idle = reachPose(idle, Vec3{capsule.x, 0.45f, capsule.z} + Vec3{std::sin(facing), 0, std::cos(facing)} * 0.4f, nullptr);
                 walker.observeNative(now, idle);
-                stylist.reset();
                 feet.reset();
                 posture.reset();
             }
             Pose shown = walker.owning() ? walker.sample(now) : placed(standPose(), facing, capsule);
             const Pose raw = shown;
-            const bool inMove = walker.owning() && movePlayed && now - moveBegan <= move.seconds();
-            if (inMove) {
-                // The other mod moves the capsule; the body is shown as generated.
-                const double at = now - moveBegan;
-                const Vec2 there = move.capsuleAt(at);
-                const Vec3 gone = Quat::rotY(moveFacing).rotate({there.x, 0, there.z});
-                // Off the record by a little, as the game's capsule would be.
-                capsule = moveFrom + Vec2{gone.x, gone.z} * moveScale;
-                walker.followMove(now, capsule, moveFacing);
-                shown = walker.sample(now);
-                Pose record = move.pose(at);
-                record.root.x -= there.x;
-                record.root.z -= there.z;
-                const Positions is = positionsOf(shown), was = positionsOf(turned(record, moveFacing, capsule));
-                float worst = 0;
-                for (int j = 0; j < kJoints; ++j) worst = std::max(worst, (is[j] - was[j]).length());
-                moveError += worst;
-                moveWorst = std::max(moveWorst, worst);
-                moveHigh = std::max(moveHigh, shown.root.y);
-                ++moveFrames;
-                if (at <= move.seconds()) moveEnd = worst;
-                stylist.reset();
-                feet.reset();
-                posture.reset();
-            } else if (walker.owning()) {
+            if (walker.owning()) {
                 // The capsule follows the generated hips, as the plugin steers it.
                 const Vec2 drive = walker.velocity(now) + (shown.rootXZ() - capsule) * 4.0f;
                 capsule = capsule + drive * dt;
                 const Vec2 off = shown.rootXZ() - capsule;
                 if (off.length() > 0.3f) walker.shift(off * (-(off.length() - 0.3f) / off.length()));
-                if (walker.reaching()) reachLow = std::min(reachLow, shown.root.y);
-                shown = stylist.apply(shown, walker.velocity(now), dt, style);
                 PostureInput carry;
                 carry.velocity = walker.velocity(now);
                 carry.crouch = crouch && sneaking;
                 carry.crouched = sneaking && !crouch;
                 if (carry.velocity.length() > 0.05f) {
                     const Vec2 way = carry.velocity.normalized();
-                    carry.slope = (terrain(ground == "stairs" ? "flat" : ground, capsule + way * 0.5f) - terrain(ground == "stairs" ? "flat" : ground, capsule - way * 0.5f)) * std::min(carry.velocity.length() / 0.5f, 1.0f);
+                    carry.slope = (terrain(ground.rfind("stairs", 0) == 0 ? "flat" : ground, capsule + way * 0.5f) - terrain(ground.rfind("stairs", 0) == 0 ? "flat" : ground, capsule - way * 0.5f)) * std::min(carry.velocity.length() / 0.5f, 1.0f);
                 }
                 shown = posture.apply(shown, carry, dt, carriage);
-                if (const float weight = walker.reachWeight(now); weight > 0) {
-                    // The styling moved the arm; the hand still has to arrive.
-                    Pose onIt = shown;
-                    solveArm(&onIt, reachHand, object + Vec3{0, 0.04f, 0});
-                    shown = blend(shown, onIt, weight);
-                }
                 capsuleHeight += (terrain(ground, capsule) - capsuleHeight) * (1 - decay(dt, ground == "stairs" ? 0.08f : 0.01f));
                 const FootPoints points = footPoints(shown);
                 FootHeights heights;
@@ -381,18 +333,13 @@ int main(int argc, char** argv) {
                     hipOffLow = std::min(hipOffLow, feet.hipOffset());
                     hipOffHigh = std::max(hipOffHigh, feet.hipOffset());
                 }
-                if (walker.reached(now) && handMiss < 0) {
-                    // The moment the thing would be picked up.
-                    const Positions at = positionsOf(shown);
-                    const Vec3 grip = object + Vec3{0, 0.04f, 0};
-                    handMiss = std::min((at[kRightHand] - grip).length(), (at[kLeftHand] - grip).length());
-                }
                 shown.root.y += capsuleHeight;
             }
             const Positions p = positionsOf(shown);
             if (out) {
                 const float head[8] = {static_cast<float>(now), walker.owning() ? 1.0f : 0.0f, capsule.x, capsule.z, capsuleHeight,
-                                       terrain(ground, {p[kLeftFoot].x, p[kLeftFoot].z}), terrain(ground, {p[kRightFoot].x, p[kRightFoot].z}), 0};
+                                       terrain(ground, {p[kLeftFoot].x, p[kLeftFoot].z}), terrain(ground, {p[kRightFoot].x, p[kRightFoot].z}),
+                                       segment.move.length() < 0.1f ? 0.0f : std::strncmp(segment.name, "run", 3) == 0 ? 2.0f : 1.0f};  // standing, walking, running
                 out.write(reinterpret_cast<const char*>(head), sizeof(head));
                 writePose(out, raw);
                 writePose(out, shown);
@@ -410,7 +357,7 @@ int main(int argc, char** argv) {
             }
             if (f >= frames / 2 && walker.owning()) {
                 const Contacts contact = walker.contacts(now);
-                // Measured across the model's own hip line: the styled pelvis turns with each step.
+                // Measured across the model's own hip line.
                 const float across = headingOf(raw);
                 const Vec3 left{std::cos(across), 0, -std::sin(across)};
                 gapSum += std::fabs((p[kLeftFoot] - p[kRightFoot]).dot(left));
@@ -452,14 +399,7 @@ int main(int argc, char** argv) {
                     walker.owning() ? "" : (std::string("  [game: ") + walker.lastRelease() + "]").c_str());
         if (strideHigh > 0) std::printf("%-16s strides %.2f..%.2f s\n", "", strideLow, strideHigh);
     }
-    if (handMiss >= 0) std::printf("\nreach: hand arrived %.3f m from the object; hips came down to %.2f m\n", handMiss, reachLow);
-    (void)reachSlide;
     const auto& s = walker.stats();
-    if (movePlayed)
-        std::printf("\nmove: %d frames generated; furthest joint from the record %.2f m on average, %.2f m at worst, %.2f m at its end; hips up to %.2f m%s",
-                    moveFrames, moveFrames ? moveError / static_cast<float>(moveFrames) : 0.0f, moveWorst, moveEnd, moveHigh,
-                    walker.owning() ? "" : "; THE BODY WAS LOST");
-    (void)wasMoving;
     if (hipOffHigh >= hipOffLow) std::printf("\nground moved the hips %+.3f..%+.3f m", hipOffLow, hipOffHigh);
     std::printf("\ngenerations %llu, rejected %llu, late %llu, takeovers %llu; model %.0f ms per run on %d CPU threads; "
                 "simulated delay %.0f ms, lead %.0f ms\n",

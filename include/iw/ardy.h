@@ -43,6 +43,8 @@ struct Constraints {
     void path(int frame, Vec2 at, float heading);
     // Only where they are.
     void place(int frame, Vec2 at);
+    // How high the hips are over the ground.
+    void height(int frame, float hips);
     // The whole body: hips, heading and every joint's position.
     void body(int frame, const Pose& pose);
     int count() const;

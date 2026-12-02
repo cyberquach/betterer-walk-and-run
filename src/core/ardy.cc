@@ -73,6 +73,8 @@ void Constraints::path(int frame, Vec2 at, float heading) {
     set(frame, 4, std::sin(heading));
 }
 
+void Constraints::height(int frame, float hips) { set(frame, 1, hips - origin.y); }
+
 void Constraints::body(int frame, const Pose& pose) {
     const Positions p = positionsOf(pose);
     path(frame, pose.rootXZ(), headingOf(p));

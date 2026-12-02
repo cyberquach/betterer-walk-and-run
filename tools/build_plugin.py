@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Build ImmersiveWalk.dll with MSVC (under Wine on Linux) and package it.
+"""Build BettererWalkAndRun.dll with MSVC (under Wine on Linux) and package it.
 
-  tools/build_plugin.py            compile and link build/win/ImmersiveWalk.dll
-  tools/build_plugin.py package    also write dist/ImmersiveWalk-<version>.zip
+  tools/build_plugin.py            compile and link build/win/BettererWalkAndRun.dll
+  tools/build_plugin.py package    also write dist/BettererWalkAndRun-<version>.zip
+                                   and dist/BettererWalkAndRun-TextEncoder.zip
 
 IW_DEPS points at a directory holding `commonlib/{prebuilt,support,fmt,msvc}`
 and `dml/` (the onnxruntime DirectML and DirectML NuGet packages). The package
 needs NVIDIA's ARDY graphs in models/ (ardy_history.onnx, ardy_step.onnx,
 ardy_decode.onnx, ardy_contract.bin) and the baked sentences in models/prompts.
 The text encoder (models/text_encoder/llm2vec.onnx and its .data, made by
-tools/export_text_encoder.py) is several gigabytes: it is packaged only with
-IW_TEXT_ENCODER=1, and otherwise copied into the mod's folder by hand.
+tools/export_text_encoder.py) is several gigabytes and optional: it goes in an
+archive of its own, installed next to the mod, and is what lets sentences be
+changed in game. That archive is written again only when the encoder's files
+are newer than it; IW_TEXT_ENCODER=0 leaves it alone.
 """
 import concurrent.futures
 import os
@@ -27,7 +30,7 @@ BUNDLE, SUPPORT, FMT = (BASE / name for name in ('prebuilt', 'support', 'fmt'))
 ORT = DEPS / 'dml/microsoft.ml.onnxruntime.directml'
 DML = DEPS / 'dml/microsoft.ai.directml/bin/x64-win/DirectML.dll'
 BUILD = ROOT / 'build/win'
-NAME = 'ImmersiveWalk'
+NAME = 'BettererWalkAndRun'
 # The MotionBricks generator this mod used before ARDY is no longer built.
 RETIRED = {'soma.cc', 'model.cc', 'targets.cc'}
 SOURCES = sorted(p for p in (ROOT / 'src').rglob('*.cc') if p.name not in RETIRED)
@@ -118,14 +121,8 @@ def package():
     shutil.copy2(ROOT / 'dist-files' / (NAME + '.ini'), plugins)
     for name in MODEL_FILES:
         shutil.copy2(ROOT / 'models' / name, assets)
-    # The sentences baked beforehand, and the tokeniser the in-game baker reads.
+    # The sentences baked beforehand. The text encoder is another archive.
     shutil.copytree(ROOT / 'models/prompts', assets / 'prompts')
-    encoder = assets / 'text_encoder'
-    encoder.mkdir()
-    shutil.copy2(ROOT / 'models/text_encoder/tokenizer.bin', encoder)
-    if os.environ.get('IW_TEXT_ENCODER'):
-        for name in ('llm2vec.onnx', 'llm2vec.onnx.data'):
-            shutil.copy2(ROOT / 'models/text_encoder' / name, encoder)
     shutil.copytree(ROOT / 'models/licenses', assets / 'licenses')
     native = ORT / 'runtimes/win-x64/native'
     for dll in (native / 'onnxruntime.dll', native / 'onnxruntime_providers_shared.dll', DML):
@@ -133,8 +130,13 @@ def package():
     (stage / 'README.txt').write_text(
         (ROOT / 'dist-files/README.txt').read_text().replace('@VERSION@', label))
     # A .zip with SKSE/ at its top: Mod Organizer 2 and Vortex install it as it is.
-    full = '-full' if os.environ.get('IW_TEXT_ENCODER') else ''
-    out = ROOT / 'dist' / f'{NAME}-{label}{full}.zip'
+    out = ROOT / 'dist' / f'{NAME}-{label}.zip'
+    write_archive(out, stage)
+    print(out)
+    package_encoder()
+
+
+def write_archive(out, stage):
     out.parent.mkdir(exist_ok=True)
     out.unlink(missing_ok=True)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
@@ -142,6 +144,35 @@ def package():
             if path.is_file():
                 stored = path.suffix in ('.data', '.onnx')
                 archive.write(path, path.relative_to(stage).as_posix(), zipfile.ZIP_STORED if stored else None)
+
+
+ENCODER_FILES = ('llm2vec.onnx', 'llm2vec.onnx.data', 'tokenizer.bin')
+
+
+def package_encoder():
+    """The optional text encoder, as a mod of its own: the same folders, so a
+    mod manager lays it over the main mod."""
+    source = ROOT / 'models/text_encoder'
+    files = [source / name for name in ENCODER_FILES] + [ROOT / 'dist-files/README-TextEncoder.txt']
+    out = ROOT / 'dist' / f'{NAME}-TextEncoder.zip'
+    if os.environ.get('IW_TEXT_ENCODER') == '0' or not all(f.exists() for f in files[:3]):
+        return
+    if out.exists() and out.stat().st_mtime >= max(f.stat().st_mtime for f in files):
+        print(f'{out} (unchanged)')
+        return
+    stage = ROOT / 'build/package-encoder'
+    shutil.rmtree(stage, ignore_errors=True)
+    encoder = stage / 'SKSE/Plugins' / NAME / 'text_encoder'
+    encoder.mkdir(parents=True)
+    for name in ENCODER_FILES:
+        # Linked, not copied: nine gigabytes.
+        try:
+            os.link(source / name, encoder / name)
+        except OSError:
+            shutil.copy2(source / name, encoder / name)
+    shutil.copy2(ROOT / 'dist-files/README-TextEncoder.txt', stage / 'README-TextEncoder.txt')
+    write_archive(out, stage)
+    shutil.rmtree(stage, ignore_errors=True)
     print(out)
 
 

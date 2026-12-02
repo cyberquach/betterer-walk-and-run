@@ -1,8 +1,8 @@
 // How the body carries itself over the generated walk: a back that gives
-// with each step, effort on slopes, a crouch for sneaking, and the pose to
-// reach for something on the ground.
+// with each step, effort on slopes, and a crouch for sneaking. Also a pose
+// bent down to the ground with one hand out, which the tests start a walk from.
 //
-// Like the styling layer this only reads the pose it is given, and what it
+// This only reads the pose it is given, and what it
 // changes is never fed back to the model.
 #pragma once
 #include "iw/skeleton.h"
@@ -10,20 +10,20 @@
 namespace iw {
 
 struct PostureTuning {
-    float lean = 7.0f;           // degrees the torso leans into a walk on level ground
-    float shoulderTurn = 10.0f;  // degrees the shoulders turn against the pelvis with each step
-    float shoulderTilt = 5.0f;  // degrees the shoulders dip toward the standing leg
+    float lean = 0.0f;           // degrees the torso leans into a walk on level ground
+    float shoulderTurn = 0.0f;   // degrees the shoulders turn against the pelvis with each step
+    float shoulderTilt = 0.0f;  // degrees the shoulders dip toward the standing leg
     float slope = 0.0f;          // how strongly hills show: lean, bent knees, slower steps; 0 off
     float crouchDepth = 0.22f;   // metres the hips come down when sneaking
     float crouchLean = 26.0f;    // degrees the torso comes forward when sneaking
     // How bent the elbows are carried, as a share of the bend the model
     // gives them: 1 leaves its arms alone, 0 hangs them as straight as they
     // are in a stand. One for running, one for sneaking by the crouched clips.
-    float runArms = 0.7f, sneakArms = 0.6f;
+    float runArms = 1.0f, sneakArms = 1.0f;
     // Metres each foot is carried out from the midline. The model's feet
     // pass close; on a body with any thigh to it the legs then pass through
     // each other.
-    float legsApart = 0.02f;
+    float legsApart = 0.0f;
 };
 
 struct PostureInput {

@@ -6,6 +6,7 @@
 // the sentence, so each sentence is encoded once: beforehand by
 // tools/bake_prompts.py, or in the game, on the CPU, by the Baker below.
 #pragma once
+#include <chrono>
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -22,12 +23,8 @@
 namespace iw {
 
 enum class Kind : int {
-    Stand, Turn, Walk, WalkBack, WalkLeft, WalkRight, Run, RunBack, RunLeft, RunRight,
+    Stand, Turn, Walk, WalkBack, WalkLeft, WalkRight, StairsUp, StairsDown, Run, RunBack, RunLeft, RunRight,
     SneakStand, SneakTurn, Sneak, SneakBack, SneakLeft, SneakRight, SneakRun,
-    PickUp, Rise,
-    // SkyParkour's moves, by the ledge it reports.
-    ParkourFailed, ParkourGrab, ParkourVault, ParkourStepLow, ParkourStepHigh, ParkourLow, ParkourMedium, ParkourHigh,
-    ParkourHighest, ParkourOther,
     Count
 };
 inline constexpr int kKinds = static_cast<int>(Kind::Count);
@@ -38,8 +35,6 @@ struct KindInfo {
     const char* prompt;  // the sentence it starts out with
 };
 const KindInfo& kindInfo(Kind kind);
-// The kind for SkyParkour's `SkyParkourLedge` graph variable.
-Kind parkourKind(int ledge);
 
 std::string sha256(const std::string& text);
 // Trimmed, runs of spaces made one: what is encoded and what the cache is keyed by.
@@ -118,6 +113,18 @@ public:
     std::uint64_t baked() const { return baked_; }
     float lastSeconds() const { return lastSeconds_; }
     std::string status() const;
+    // How far the sentences waiting when the work began have got. The
+    // encoder gives no sign of how far it is through loading or through a
+    // sentence, so a step's share is the time it has taken against the time
+    // the same step took last (`expected`, 0 while none has been timed).
+    struct Progress {
+        enum class Stage { Idle, Loading, Encoding } stage = Stage::Idle;
+        int done = 0, total = 0;          // sentences
+        float seconds = 0, expected = 0;  // of the step under way
+        std::string text;                 // the sentence being encoded
+        float fraction() const;           // of the whole batch, 0..1
+    };
+    Progress progress() const;
 
 private:
     void run();
@@ -131,6 +138,9 @@ private:
     std::atomic<bool> available_{false}, working_{false}, stop_{false};
     std::atomic<std::uint64_t> baked_{0};
     std::atomic<float> lastSeconds_{0};
+    Progress progress_;  // under mutex_; `seconds` is filled in when asked
+    std::chrono::steady_clock::time_point stepBegan_;
+    float loadSeconds_ = 0, encodeSeconds_ = 0;  // how long each step took last
     std::thread thread_;
 };
 

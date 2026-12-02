@@ -57,7 +57,7 @@ def patch(model):
     del graph.node[:]
     graph.node.extend(out)
     del graph.value_info[:]  # shapes recorded for the old nodes
-    model.producer_name = (model.producer_name + " + ImmersiveWalk DirectML patch").strip()
+    model.producer_name = (model.producer_name + " + BettererWalkAndRun DirectML patch").strip()
     return model
 
 

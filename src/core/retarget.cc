@@ -128,6 +128,7 @@ bool configureRig(const std::string_view* names, const int* parents, const Xform
     // swing that lays the model's bone, as it lies in the stand, along this
     // skeleton's bone at rest. Animated rotations transfer on top of that.
     std::array<Quat, kJoints> swing;
+    rig->footPitch = 0;
     swing[0] = Quat::rotY(pelvisYaw);
     for (int j = 0; j < kJoints; ++j) {
         if (parentOf(j) >= 0) swing[j] = swing[parentOf(j)];
@@ -143,6 +144,16 @@ bool configureRig(const std::string_view* names, const int* parents, const Xform
                 Vec3 target = stand[child] - stand[j];
                 if (source.length() < 1e-5f || target.length() < 1e-5f) return false;
                 swing[j] = Quat::between(target.normalized(), source.normalized());
+                // A foot is not laid along the other's: the two skeletons put
+                // the ankle at different heights over the ball of the foot, and
+                // a foot aligned from ankle to toe then stands on its heel with
+                // the toes in the air. Both rest flat on the ground, so the
+                // foot rests as this skeleton rests it and turns from there.
+                if (j == kRightFoot || j == kLeftFoot) {
+                    const float model = std::atan2(-target.y, std::hypot(target.x, target.z)), own = std::atan2(-source.y, std::hypot(source.x, source.z));
+                    rig->footPitch += 0.5f * (own - model) * 180.0f / kPi;
+                    swing[j] = swing[0];
+                }
                 break;
             }
         }

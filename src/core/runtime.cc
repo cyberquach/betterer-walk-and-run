@@ -61,7 +61,7 @@ struct Ort {
         const OrtApi* found = get ? get()->GetApi(ORT_API_VERSION) : nullptr;
         if (!found) throw std::runtime_error("the ONNX Runtime library is older than this plugin was built for");
         OrtEnv* made = nullptr;
-        if (OrtStatus* error = found->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "ImmersiveWalk", &made)) {
+        if (OrtStatus* error = found->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "BettererWalkAndRun", &made)) {
             std::string message = found->GetErrorMessage(error);
             found->ReleaseStatus(error);
             throw std::runtime_error(message);

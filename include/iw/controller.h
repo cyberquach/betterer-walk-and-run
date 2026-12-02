@@ -16,8 +16,8 @@
 #pragma once
 #include <deque>
 
+#include "iw/anchors.h"
 #include "iw/ardy.h"
-#include "iw/moves.h"
 #include "iw/prompts.h"
 
 namespace iw {
@@ -28,18 +28,28 @@ struct Tuning {
     float strafeSpeed = 1.0f;
     // How the wanted velocity follows the input: the speed eases up and down,
     // the direction turns, each on its own spring.
-    float accelHalflife = 0.14f, decelHalflife = 0.4f;
-    float turnHalflife = 0.2f;
+    float accelHalflife = 0.35f, decelHalflife = 0.35f;
+    float turnHalflife = 0.35f;
     float runAt = 2.2f;          // metres per second from which the run sentences are used
-    float keepAhead = 1.1f;      // seconds of generated motion kept ahead before generating again
+    // Rise per metre along the way from which a walk forward is generated
+    // under the stairs sentences; back on the walk's own below six tenths of it. 0 never.
+    float stairsAt = 0.0f;
+    float keepAhead = 1.2f;      // seconds of generated motion kept ahead before generating again
     float standSeconds = 4.0f;   // hand back to the game after standing this long; 0 never
     float maxLead = 0.8f;        // longest model delay planned for, seconds
     // How strongly the sentence and the constraints pull (classifier-free guidance).
-    float textGuidance = 3.5f, pathGuidance = 1.5f;
-    float poseGuidance = 2.5f;   // the constraints' pull through a recorded move or into a reach
+    float textGuidance = 3.5f, pathGuidance = 2.5f;
     int waypointFrames = 10;     // frames between the points of the path
-    int keyframeFrames = 4;      // frames between whole poses of a recorded move
     bool facePath = true;        // the path also says which way to face
+    float turnLead = 0.35f;      // seconds a slow, steady turn of the facing is led by
+    // After every change of the kind of movement, and every so often within
+    // one, the body is held this long to whole poses of the kind's own clip
+    // (iw/anchors.h): what the last movement left in the arms and the back
+    // does not carry on into this one.
+    float anchorSeconds = 2.0f;  // 0: never held
+    float anchorEvery = 3.0f;    // seconds from one hold to the next while the movement stays the same; 0: only at a change
+    float anchorGuidance = 1.0f; // the constraints' pull while held
+    int anchorFrames = 20;       // frames between the poses held to
 };
 
 struct Input {
@@ -48,6 +58,7 @@ struct Input {
     bool active = false;
     bool always = false;  // generated standing too: taken over without input, never handed back for standing
     bool crouched = false;  // sneaking: the sneak sentences are used
+    float slope = 0;        // rise per metre of the ground along `move`: + uphill
 };
 
 struct Request {
@@ -64,7 +75,7 @@ struct Request {
     Vec2 shift;            // total leash shift when asked
     Vec2 velocity;         // what was asked for
     float facing = 0;
-    bool first = false, reach = false, rise = false, move = false;
+    bool first = false;
     std::vector<Pose> lead;  // on a first request, the history itself
 };
 
@@ -72,6 +83,7 @@ class Walker {
 public:
     enum class State { Native, Pending, Owning };
     Tuning tuning;
+    const AnchorBank* anchors = nullptr;  // each kind's clip, when there is one; outlives the walker
 
     void reset();
     // The pose the game shows while the body is its own; generation continues it.
@@ -85,29 +97,6 @@ public:
     void deliver(const Request& request, const float* features, double now);
     void failed(const Request& request, double now);
     void release(const char* why);
-    // Reaching for something: while set, the body is generated into `target`
-    // (a whole pose, standing where the body stands) and held there.
-    // Cleared, it is generated back up into `standing` and walks on from that.
-    void reach(const Pose& target, const Pose& standing);
-    void endReach() { reaching_ = false; }
-    bool reaching() const { return reaching_ || reachStage_ != 0; }
-    // 0 standing, 1 arrived: how far into the reach the body is shown.
-    float reachWeight(double now) const;
-    // True once the pose asked for has been arrived at.
-    bool reached(double now) const { return reachStage_ == 1 && now >= reachArrive_; }
-    // A recorded move, begun where the capsule stands and the character
-    // faces at `start`. The record itself is put in the stream at once, so
-    // the body follows the move from its first frame; then the model
-    // generates through it, constrained to the record's path and to whole
-    // poses of it, under the sentence for `kind`, and what it generates
-    // replaces the record as it arrives. Only while owning.
-    void play(const Move& move, Kind kind, double start, Vec2 capsule, float facing);
-    void endMove() { moving_ = false; }
-    bool moving() const { return moving_; }
-    // Every frame of a move, where the capsule really is and faces: the
-    // other mod moves it, not always as it did when the move was recorded.
-    // The stream is carried along by the difference.
-    void followMove(double now, Vec2 capsule, float facing);
     // Moves everything generated so far; keeps the body near the capsule.
     void shift(Vec2 by);
 
@@ -122,6 +111,8 @@ public:
         std::uint64_t generations = 0, rejected = 0, late = 0, takeovers = 0;
         int frames = 0;        // frames taken from the last generation
         int constraints = 0;   // values the last request fixed
+        int held = 0;          // whole poses of the kind's clip in the last request
+        std::uint64_t holds = 0;  // times the body has been held to a clip
         Kind kind = Kind::Stand;  // the sentence the last request was made under
         float latency = 0;     // seconds from request to delivery, smoothed
         float lead = 0;        // seconds ahead the last request was made for
@@ -159,10 +150,11 @@ private:
         void advance(Vec2 goal, const Tuning& tuning, float dt);
     };
     Vec2 inputVelocity() const;
+    Vec2 nativeVelocity() const;
     Vec2 velocityAfter(float seconds) const;
     bool nativeHistory(double from, Pose* history) const;
     void fill(double now, long long commit, double start, const Pose* history, bool first, Request* request);
-    Pose movePose(double time) const;
+    void beginAnchor(Kind kind, const Anchor& anchor, double start, const Pose& from);
 
     State state_ = State::Native;
     Input input_;
@@ -174,17 +166,11 @@ private:
     float askedFacing_ = 0, lastFacing_ = 0, turnRate_ = 0;
     double last_ = -1, requested_ = -1e9, stoodSince_ = -1, pendingSince_ = 0;
     std::uint64_t nextId_ = 1, pending_ = 0;
-    Vec2 shift_, reachShift_;
-    Pose reach_, rise_;
-    bool reaching_ = false;
-    int reachStage_ = 0;  // 0 none, 1 going down or held, 2 coming back up
-    double reachBegin_ = 0, reachArrive_ = 0, riseBegin_ = 0, riseEnd_ = 0;
-    Move move_;
-    Kind moveKind_ = Kind::ParkourOther;
-    bool moving_ = false, moveFresh_ = false;
-    double moveStart_ = 0, moveSeen_ = 0;
-    Vec2 moveAt_;
-    float moveFacing_ = 0;
+    Vec2 shift_;
+    int stairs_ = 0;  // +1 going up stairs, -1 down
+    Kind anchorKind_ = Kind::Count;  // the kind the body was last held to
+    double anchorFrom_ = 0;
+    int anchorOffset_ = 0;           // the clip's frame at anchorFrom_
     std::uint32_t splice_ = 0;
     Stats stats_;
     const char* lastRelease_ = "";
