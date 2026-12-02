@@ -7,7 +7,11 @@ change. Other mods' own movement, such as SkyParkour's climbs, vaults and
 slides, is left to them: the body is handed back while it plays.
 
 Requires SKSE64 and Address Library for SKSE Plugins, and a DirectX 12 GPU:
-ARDY runs on it through DirectML. SKSE Menu Framework is optional and adds
+ARDY runs on it through DirectML, on a graphics device of its own that graphics
+mods (ReShade, Community Shaders) are not handed. That needs Windows 10 22H2 or
+Windows 11 with the updates of August 2023 or later, or under Proton a current
+vkd3d-proton; without it, or with IndependentGpuDevice=0 in the INI, the device
+the game's process shares is used. SKSE Menu Framework is optional and adds
 Betterer Walk and Run > Status, Settings and Prompts to its menu.
 
 Install with a mod manager; everything lives under SKSE/Plugins. Settings are

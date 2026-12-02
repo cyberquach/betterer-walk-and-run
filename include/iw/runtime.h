@@ -1,5 +1,9 @@
 // ARDY's three exported graphs, and the text encoder, behind ONNX Runtime:
 // DirectML on Windows, CPU anywhere.
+//
+// On DirectML the model can have a graphics device of its own (Direct3D 12's
+// Independent Devices) rather than the one device of the adapter that
+// everything in the process shares, graphics mods among them.
 #pragma once
 #include <cstdint>
 #include <filesystem>
@@ -25,8 +29,10 @@ public:
     ArdyRuntime();
     ~ArdyRuntime();
     // `library` is the onnxruntime shared library; the graphs are in `directory`.
+    // `ownDevice`: on a device of the model's own, and where that cannot be
+    // made (an old Windows, a driver without it), on the shared one after all.
     bool load(const std::filesystem::path& directory, const std::filesystem::path& library, bool gpu, int adapter,
-              bool allowCpuFallback, int cpuThreads);
+              bool allowCpuFallback, int cpuThreads, bool ownDevice = false);
     // Writes [80][330] normalised features.
     bool generate(const ArdyInput& input, std::vector<float>* features);
     const std::string& status() const;

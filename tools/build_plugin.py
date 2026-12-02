@@ -3,9 +3,11 @@
 
   tools/build_plugin.py            compile and link build/win/BettererWalkAndRun.dll
   tools/build_plugin.py package    also write dist/BettererWalkAndRun-<version>.zip
+  tools/build_plugin.py check      also link build/win/device_check.exe (tests/device_check.cc)
 
 IW_DEPS points at a directory holding `commonlib/{prebuilt,support,fmt,msvc}`
-and `dml/` (the onnxruntime DirectML and DirectML NuGet packages). The package
+and `dml/` (the onnxruntime DirectML, DirectML and Direct3D 12 Agility NuGet
+packages). The package
 needs NVIDIA's ARDY graphs in models/ (ardy_history.onnx, ardy_step.onnx,
 ardy_decode.onnx, ardy_contract.bin) and the baked sentences in models/prompts.
 The small text encoder (models/text_small, made by tools/distill) goes in the
@@ -14,6 +16,7 @@ distilled from (models/text_encoder, made by tools/export_text_encoder.py) is
 several gigabytes and is not packaged at all.
 """
 import concurrent.futures
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -27,6 +30,11 @@ BASE = DEPS / 'commonlib'
 BUNDLE, SUPPORT, FMT = (BASE / name for name in ('prebuilt', 'support', 'fmt'))
 ORT = DEPS / 'dml/microsoft.ml.onnxruntime.directml'
 DML = DEPS / 'dml/microsoft.ai.directml/bin/x64-win/DirectML.dll'
+# Microsoft.Direct3D.D3D12 1.619.5 (SDK version 619, iw/device_factory.h): the
+# Direct3D 12 a device of the model's own is made by where Windows' has no
+# device factory. Shipped unchanged, in Agility/.
+AGILITY = DEPS / 'dml/microsoft.direct3d.d3d12/build/native/bin/x64/D3D12Core.dll'
+AGILITY_SHA256 = 'eddf4cff4eda8162624b88694ad2adf4b09bc5aee6339191f39adf8ae48b41e7'
 BUILD = ROOT / 'build/win'
 NAME = 'BettererWalkAndRun'
 # The MotionBricks generator this mod used before ARDY is no longer built.
@@ -133,6 +141,10 @@ def package():
     native = ORT / 'runtimes/win-x64/native'
     for dll in (native / 'onnxruntime.dll', native / 'onnxruntime_providers_shared.dll', DML):
         shutil.copy2(dll, assets)
+    if hashlib.sha256(AGILITY.read_bytes()).hexdigest() != AGILITY_SHA256:
+        raise ValueError(f'{AGILITY} is not the D3D12Core.dll of Microsoft.Direct3D.D3D12 1.619.5')
+    (assets / 'Agility').mkdir()
+    shutil.copy2(AGILITY, assets / 'Agility')
     (stage / 'README.txt').write_text(
         (ROOT / 'dist-files/README.txt').read_text().replace('@VERSION@', label))
     # A .zip with SKSE/ at its top: Mod Organizer 2 and Vortex install it as it is.
@@ -154,7 +166,17 @@ def write_archive(out, stage):
 SMALL_ENCODER_FILES = ('text_small.onnx', 'tokenizer.bin')
 
 
+def check():
+    """The runtime alone as a program, to try the graphics device on a real card."""
+    source = ROOT / 'tests/device_check.cc'
+    compile_source(source)
+    compiler('link', ['/NOLOGO', '/OUT:' + str(BUILD / 'device_check.exe'), str(BUILD / 'device_check.obj'),
+                      str(BUILD / 'runtime.obj'), 'DXGI.lib'])
+
+
 if __name__ == '__main__':
     build()
+    if sys.argv[1:] == ['check']:
+        check()
     if sys.argv[1:] == ['package']:
         package()

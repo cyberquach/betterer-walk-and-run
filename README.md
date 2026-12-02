@@ -13,7 +13,11 @@ movement is generated under a sentence that can be changed in game.
   on its 27-joint Core skeleton at 20 Hz, and the constraints that fix values
   of frames to come. `src/core/runtime.cc` runs its three ONNX graphs (history
   encoder, five denoising steps, decoder) through ONNX Runtime, on the GPU by
-  DirectML.
+  DirectML. The graphs run on a Direct3D 12 device of the model's own
+  (Independent Devices, `include/iw/device_factory.h`) with a compute queue of
+  its own, so that what a graphics mod does on the device the process shares
+  cannot lose it for the model; where no such device can be made the shared
+  one is used. `IndependentGpuDevice=0` in the INI asks for the shared one.
 - `src/core/controller.cc` is the controller. The body is a stream of poses;
   each generation continues the last two seconds of it with two more, steered
   by the sentence for the kind of movement and by a path: where the hips

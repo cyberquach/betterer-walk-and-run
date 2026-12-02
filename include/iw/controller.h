@@ -44,7 +44,7 @@ struct Tuning {
     bool idleInto = true;
     float maxLead = 0.8f;        // longest model delay planned for, seconds
     // How strongly the sentence and the constraints pull (classifier-free guidance).
-    float textGuidance = 2.0f, pathGuidance = 1.5f;
+    float textGuidance = 3.5f, pathGuidance = 1.5f;
     int waypointFrames = 10;     // frames between the points of the path
     bool facePath = true;        // the path also says which way to face
     // The body turns to face the way it is going, and walks or runs there

@@ -167,7 +167,7 @@ bool Worker::generate(const Request& request, std::vector<float>* features) {
 void Worker::run() {
     std::vector<float> features;
     const auto loading = std::chrono::steady_clock::now();
-    if (!runtime_.load(options_.directory, options_.library, options_.gpu, options_.adapter, options_.allowCpu, options_.cpuThreads)) {
+    if (!runtime_.load(options_.directory, options_.library, options_.gpu, options_.adapter, options_.allowCpu, options_.cpuThreads, options_.ownDevice)) {
         log_(loadStatus_ = runtime_.status());
         failed_ = true;
     } else {

@@ -18,6 +18,7 @@ public:
     struct Options {
         std::filesystem::path directory, library;  // the ARDY graphs; the onnxruntime library
         bool gpu = true, allowCpu = true;
+        bool ownDevice = true;  // on the GPU, a graphics device of the model's own (iw/runtime.h)
         int adapter = 0, cpuThreads = 4;
         // Each kind's clip (iw/anchors.h) is generated here while nothing
         // else is asked, into `anchors`, and kept in `anchorCache`.

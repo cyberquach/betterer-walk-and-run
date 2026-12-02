@@ -34,4 +34,7 @@ CommonLibSSE-NG.
 - ONNX Runtime 1.24.4, Microsoft, MIT (ONNXRuntime-LICENSE.txt and
   ONNXRuntime-ThirdPartyNotices.txt).
 - DirectML 1.15.4, Microsoft software licence (DirectML-LICENSE.txt).
+- Direct3D 12 Agility SDK 1.619.5 (Agility/D3D12Core.dll, unchanged), Microsoft
+  software licence (DirectX-Agility-LICENSE.txt,
+  DirectX-Agility-distributable-files.txt).
 - fmt, spdlog, hde64, DirectXTK, DirectXMath: MIT; licence files included.

@@ -49,6 +49,7 @@ struct Settings {
     bool useDirectML = true;
     bool allowCpu = false;  // generation is for the GPU; on a CPU it takes a third of a second
     int adapter = 0;
+    bool ownDevice = true;  // INI only: a graphics device of the model's own, not the one graphics mods share
     int cpuThreads = 4;
     Tuning tuning;
     PostureTuning posture;
@@ -136,6 +137,7 @@ void LoadSettings() {
     s.useDirectML = ReadInt(L"UseDirectML", 1) != 0;
     s.allowCpu = ReadInt(L"AllowCpuFallback", 0) != 0;
     s.adapter = ReadInt(L"Adapter", 0);
+    s.ownDevice = ReadInt(L"IndependentGpuDevice", 1) != 0;
     s.cpuThreads = std::clamp(ReadInt(L"CpuThreads", s.cpuThreads), 1, 16);
     s.tuning.forwardSpeed = ReadFloat(L"ForwardSpeed", s.tuning.forwardSpeed, 0.5f, 2.2f);
     s.tuning.backSpeed = ReadFloat(L"BackSpeed", s.tuning.backSpeed, 0.3f, 1.6f);
@@ -1152,6 +1154,7 @@ void EnsureWorker() {
     options.gpu = g_settings.useDirectML;
     options.allowCpu = g_settings.allowCpu;
     options.adapter = g_settings.adapter;
+    options.ownDevice = g_settings.ownDevice;
     options.cpuThreads = g_settings.cpuThreads;
     options.anchors = &g_anchors;
     options.anchorCache = g_directory / L"anchor_cache";
