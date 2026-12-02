@@ -32,11 +32,12 @@ void Worker::submit(const Request& request) {
     wake_.notify_one();
 }
 
-void Worker::setGaits(const Tuning& walking, float runSpeed, float sneakPace) {
+void Worker::setGaits(const Tuning& walking, float runSpeed, float sneakSpeed, float sneakRunSpeed) {
     std::lock_guard lock(mutex_);
     walking_ = walking;
     runSpeed_ = runSpeed;
-    sneakPace_ = sneakPace;
+    sneakSpeed_ = sneakSpeed;
+    sneakRunSpeed_ = sneakRunSpeed;
     gaits_ = true;
 }
 
@@ -82,7 +83,7 @@ bool Worker::bakeNext(std::vector<float>* features) {
         std::lock_guard lock(mutex_);
         if (!gaits_) return false;
         walking = walking_;
-        gaits = {&walking, runSpeed_, sneakPace_};
+        gaits = {&walking, runSpeed_, sneakSpeed_, sneakRunSpeed_};
     }
     static constexpr Kind kFirst[] = {Kind::Walk, Kind::Stand, Kind::Run};
     // How many there are to make, for whoever is watching.

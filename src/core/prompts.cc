@@ -12,7 +12,7 @@ namespace {
 constexpr KindInfo kInfo[kKinds] = {
     {"Stand", "Standing", "A person comes to a natural stop and stands comfortably, breathing softly and subtly shifting their weight."},
     {"Turn", "Turning on the spot", "A person turns in place with small balanced steps, shifting weight between their feet, then stands comfortably."},
-    {"Walk", "Walking forward", "A person walks forwards."},
+    {"Walk", "Walking forward", "A person walks forwards intentionally slightly leaning forwards."},
     {"WalkBack", "Walking backward", "A person walks backward carefully with small steps."},
     {"WalkLeft", "Stepping left", "A person steps sideways to their left while facing forward."},
     {"WalkRight", "Stepping right", "A person steps sideways to their right while facing forward."},

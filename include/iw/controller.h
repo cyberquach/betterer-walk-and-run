@@ -23,7 +23,7 @@
 namespace iw {
 
 struct Tuning {
-    float forwardSpeed = 1.3f;   // metres per second asked for
+    float forwardSpeed = 2.0f;   // metres per second asked for
     float backSpeed = 0.9f;
     float strafeSpeed = 1.0f;
     // How the wanted velocity follows the input: the speed eases up and down,
@@ -35,10 +35,10 @@ struct Tuning {
     // under the stairs sentences; back on the walk's own below six tenths of it. 0 never.
     float stairsAt = 0.0f;
     float keepAhead = 1.2f;      // seconds of generated motion kept ahead before generating again
-    float standSeconds = 4.0f;   // hand back to the game after standing this long; 0 never
+    float standSeconds = 2.0f;   // hand back to the game after standing this long; 0 never
     float maxLead = 0.8f;        // longest model delay planned for, seconds
     // How strongly the sentence and the constraints pull (classifier-free guidance).
-    float textGuidance = 3.5f, pathGuidance = 2.5f;
+    float textGuidance = 2.0f, pathGuidance = 1.5f;
     int waypointFrames = 10;     // frames between the points of the path
     bool facePath = true;        // the path also says which way to face
     float turnLead = 0.35f;      // seconds a slow, steady turn of the facing is led by
@@ -48,7 +48,7 @@ struct Tuning {
     // does not carry on into this one.
     float anchorSeconds = 2.0f;  // 0: never held
     float anchorEvery = 3.0f;    // seconds from one hold to the next while the movement stays the same; 0: only at a change
-    float anchorGuidance = 1.0f; // the constraints' pull while held
+    float anchorGuidance = 2.0f; // the constraints' pull while held
     int anchorFrames = 20;       // frames between the poses held to
 };
 
@@ -58,6 +58,7 @@ struct Input {
     bool active = false;
     bool always = false;  // generated standing too: taken over without input, never handed back for standing
     bool crouched = false;  // sneaking: the sneak sentences are used
+    bool fast = false;      // run mode: while sneaking, the fast sneak's sentence rather than the creep's
     float slope = 0;        // rise per metre of the ground along `move`: + uphill
 };
 

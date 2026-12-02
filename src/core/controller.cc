@@ -100,7 +100,8 @@ Kind Walker::wantedKind() const {
     }
     const Vec2 forward = headingDir(input_.facing);
     const float along = goal.dot(forward), aside = goal.dot(Vec2{-forward.z, forward.x});  // + to the right
-    const bool run = speed >= tuning.runAt;
+    // A sneak has speeds of its own, so its pace is the game's mode, not a speed.
+    const bool run = sneak ? input_.fast : speed >= tuning.runAt;
     if (std::fabs(along) >= std::fabs(aside)) {
         if (along >= 0 && !sneak && !run && stairs_ != 0) return stairs_ > 0 ? Kind::StairsUp : Kind::StairsDown;
         if (along >= 0) return sneak ? (run ? Kind::SneakRun : Kind::Sneak) : (run ? Kind::Run : Kind::Walk);

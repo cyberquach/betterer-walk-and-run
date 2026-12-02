@@ -112,16 +112,21 @@ Tuning runTuning(const Tuning& walking, float runSpeed) {
     return tuning;
 }
 
+Tuning sneakTuning(const Tuning& walking, float sneakSpeed) {
+    Tuning tuning = walking;
+    const float share = sneakSpeed / std::max(walking.forwardSpeed, 0.1f);
+    tuning.forwardSpeed = sneakSpeed;
+    tuning.backSpeed *= share;
+    tuning.strafeSpeed *= share;
+    return tuning;
+}
+
 Tuning anchorTuning(Kind kind, const Gaits& gaits) {
     Spec spec;
     Tuning tuning = *gaits.walking;
     if (!specOf(kind, &spec)) return tuning;
+    if (spec.crouched) return spec.run ? runTuning(tuning, gaits.sneakRunSpeed) : sneakTuning(tuning, gaits.sneakSpeed);
     if (spec.run) tuning = runTuning(tuning, gaits.runSpeed);
-    if (spec.crouched) {
-        tuning.forwardSpeed *= gaits.sneakPace;
-        tuning.backSpeed *= gaits.sneakPace;
-        tuning.strafeSpeed *= gaits.sneakPace;
-    }
     return tuning;
 }
 
@@ -140,6 +145,7 @@ bool bakeAnchor(Kind kind, const Gaits& gaits, const Generate& generate, Anchor*
     Input input;
     input.move = spec.move;
     input.crouched = spec.crouched;
+    input.fast = spec.run;
     input.active = input.always = true;
     const bool stand = spec.move.length() < 0.1f;
     const double length = stand ? 4.0 : kSettle + kKept;

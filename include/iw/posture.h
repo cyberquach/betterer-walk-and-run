@@ -14,7 +14,7 @@ struct PostureTuning {
     float shoulderTurn = 0.0f;   // degrees the shoulders turn against the pelvis with each step
     float shoulderTilt = 0.0f;  // degrees the shoulders dip toward the standing leg
     float slope = 0.0f;          // how strongly hills show: lean, bent knees, slower steps; 0 off
-    float crouchDepth = 0.22f;   // metres the hips come down when sneaking
+    float crouchDepth = 0.12f;   // metres the hips come down when sneaking
     float crouchLean = 26.0f;    // degrees the torso comes forward when sneaking
     // How bent the elbows are carried, as a share of the bend the model
     // gives them: 1 leaves its arms alone, 0 hangs them as straight as they

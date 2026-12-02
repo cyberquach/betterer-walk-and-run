@@ -35,7 +35,7 @@ public:
     ~Worker();
     void submit(const Request& request);
     // The speeds the clips are generated at; a clip made at another is made again.
-    void setGaits(const Tuning& walking, float runSpeed, float sneakPace);
+    void setGaits(const Tuning& walking, float runSpeed, float sneakSpeed, float sneakRunSpeed);
     // Says the game is playing steadily and has the time to spare for a clip
     // to be made. Good for half a second; see Options::bakeWhenTold.
     void keepBaking();
@@ -77,7 +77,7 @@ private:
     std::condition_variable wake_;
     std::optional<Request> waiting_;
     Tuning walking_;
-    float runSpeed_ = 3.0f, sneakPace_ = 1.0f;
+    float runSpeed_ = 3.0f, sneakSpeed_ = 1.3f, sneakRunSpeed_ = 2.6f;
     bool gaits_ = false;
     std::array<std::string, kKinds> anchorFiles_;  // what each kind's clip was made for, or failed for
     std::array<float, kKinds> anchorSpeeds_{};

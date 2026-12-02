@@ -212,7 +212,7 @@ int main(int argc, char** argv) {
         if (anchorDir == "off" || !anchored(kind) || anchorTried[static_cast<size_t>(kind)]) return;
         anchorTried[static_cast<size_t>(kind)] = true;
         Anchor anchor;
-        const Gaits gaits{&walker0, runSpeed, 1.0f};
+        const Gaits gaits{&walker0, runSpeed, walker0.forwardSpeed, 2.6f};
         const float speed = anchorSpeed(kind, gaits);
         const std::filesystem::path file = anchorDir.empty() ? std::filesystem::path() : std::filesystem::path(anchorDir) / anchorFile(kind, bank.text(kind));
         if (!file.empty() && anchor.load(file) && std::fabs(anchor.speed - speed) <= 0.1f * std::max(speed, 0.5f)) return anchors.set(kind, std::move(anchor));

@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <thread>
 
 #include "iw/controller.h"
 #include "iw/ground.h"
@@ -40,8 +41,9 @@ struct Settings {
     bool bakePrompts = true;     // new sentences are encoded in game, on the CPU
     int bakeThreads = 6;
     float runSpeed = 4.2f;       // metres per second when the game is in run mode
-    float sneakPace = 1.0f;      // sneaking speed as a share of walking speed
-    float blendSeconds = 0.5f;
+    float sneakSpeed = 1.3f;     // metres per second sneaking in walk mode
+    float sneakRunSpeed = 2.6f;  // metres per second sneaking in run mode
+    float blendSeconds = 0.35f;
     float ground = 1.0f;  // how much of the measured ground the feet and hips follow
     bool useDirectML = true;
     bool allowCpu = false;  // generation is for the GPU; on a CPU it takes a third of a second
@@ -112,7 +114,8 @@ void LoadSettings() {
     s.bakePrompts = ReadInt(L"BakePrompts", 1) != 0;
     s.bakeThreads = std::clamp(ReadInt(L"BakeThreads", s.bakeThreads), 1, 32);
     s.runSpeed = ReadFloat(L"RunSpeed", s.runSpeed, 2.2f, 4.2f);
-    s.sneakPace = ReadFloat(L"SneakPace", s.sneakPace, 0.3f, 1.0f);
+    s.sneakSpeed = ReadFloat(L"SneakSpeed", s.sneakSpeed, 0.4f, 2.0f);
+    s.sneakRunSpeed = ReadFloat(L"SneakRunSpeed", s.sneakRunSpeed, 1.0f, 4.2f);
     s.posture.lean = ReadFloat(L"BackLean", s.posture.lean, 0.0f, 10.0f);
     s.posture.shoulderTurn = ReadFloat(L"ShoulderTurn", s.posture.shoulderTurn, 0.0f, 10.0f);
     s.posture.shoulderTilt = ReadFloat(L"ShoulderTilt", s.posture.shoulderTilt, 0.0f, 5.0f);
@@ -226,6 +229,12 @@ struct State {
     float walked = 0;
     Vec2 lastCapsule;
 } g_state;
+
+bool StateLockFree() {
+    if (!g_state.mutex.try_lock()) return false;
+    g_state.mutex.unlock();
+    return true;
+}
 
 std::atomic<Worker*> g_worker{nullptr};
 PromptBank g_bank;  // the sentences and their embeddings; has its own lock
@@ -373,6 +382,98 @@ void LogRelease(State& s) {
     s.ownedSince = -1;
 }
 
+// ---------------------------------------------------------------- watchdog
+// When the game's main thread stops coming round, what it is doing is
+// written to the log: which of this mod's hooks it is in, if any, and its
+// call stack by module, so a freeze names whose code it is in.
+std::atomic<std::uint64_t> g_beat{0};
+std::atomic<DWORD> g_mainThread{0};
+std::atomic<const char*> g_stage{"outside this mod"};
+
+struct Stage {
+    const char* before = nullptr;
+    bool mine;
+    explicit Stage(const char* name) : mine(GetCurrentThreadId() == g_mainThread.load()) {
+        if (mine) before = g_stage.exchange(name);
+    }
+    ~Stage() {
+        if (mine) g_stage = before;
+    }
+};
+
+int CaptureStack(HANDLE thread, DWORD64* frames, int most) {
+    if (SuspendThread(thread) == static_cast<DWORD>(-1)) return 0;
+    CONTEXT context{};
+    context.ContextFlags = CONTEXT_FULL;
+    int count = 0;
+    if (GetThreadContext(thread, &context)) {
+        while (count < most && context.Rip) {
+            frames[count++] = context.Rip;
+            DWORD64 base = 0;
+            if (auto* function = RtlLookupFunctionEntry(context.Rip, &base, nullptr)) {
+                void* data = nullptr;
+                DWORD64 establisher = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, context.Rip, function, &context, &data, &establisher, nullptr);
+            } else {
+                MEMORY_BASIC_INFORMATION info{};
+                if (!VirtualQuery(reinterpret_cast<void*>(context.Rsp), &info, sizeof(info)) || info.State != MEM_COMMIT) break;
+                context.Rip = *reinterpret_cast<DWORD64*>(context.Rsp);
+                context.Rsp += 8;
+            }
+        }
+    }
+    ResumeThread(thread);
+    return count;
+}
+
+std::string Describe(DWORD64 address) {
+    HMODULE module = nullptr;
+    wchar_t path[MAX_PATH] = L"";
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(address), &module) ||
+        !GetModuleFileNameW(module, path, MAX_PATH))
+        return std::format("{:#x}", address);
+    return std::format("{}+{:#x}", std::filesystem::path(path).filename().string(), address - reinterpret_cast<DWORD64>(module));
+}
+
+
+void Watchdog() {
+    std::uint64_t reportedBeat = 0;
+    int stage = 0, reports = 0;
+    for (;;) {
+        Sleep(1000);
+        const std::uint64_t beat = g_beat.load();
+        const DWORD id = g_mainThread.load();
+        if (!beat || !id || reports >= 12) continue;
+        if (beat != reportedBeat) stage = 0;
+        const std::uint64_t stalled = GetTickCount64() - beat;
+        // Once at five seconds and once more at twenty: a loading screen
+        // also stops the player's update, and shows as the game loading.
+        if (!(stage == 0 && stalled > 5000) && !(stage == 1 && stalled > 20000)) continue;
+        reportedBeat = beat;
+        ++stage;
+        ++reports;
+        HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, id);
+        if (!thread) continue;
+        DWORD64 frames[3][40];
+        int counts[3];
+        const char* in = g_stage.load();
+        for (int i = 0; i < 3; ++i) {
+            counts[i] = CaptureStack(thread, frames[i], 40);
+            Sleep(150);
+        }
+        CloseHandle(thread);
+        SKSE::log::info("main thread has not updated the player for {:.0f} s; it was last in: {}; this mod's lock is {}",
+                        static_cast<double>(stalled) / 1000, in, StateLockFree() ? "free" : "held");
+        for (int i = 0; i < 3; ++i) {
+            std::string line;
+            for (int f = 0; f < counts[i]; ++f) line += (f ? " < " : "") + Describe(frames[i][f]);
+            SKSE::log::info("  stack {}: {}", i + 1, line);
+        }
+        spdlog::default_logger()->flush();
+    }
+}
+
 // ------------------------------------------------------- player, main thread
 // Reads the movement keys, decides whether walk mode applies, and measures
 // the ground under the feet. Runs where the game's own code casts rays.
@@ -396,8 +497,14 @@ bool CastDown(RE::bhkWorld* world, RE::Actor* actor, RE::NiPoint3 at, float up, 
 }
 
 void OnPlayerUpdate(RE::PlayerCharacter* player, float delta) {
-    g_originalPlayerUpdate(player, delta);
+    g_mainThread = GetCurrentThreadId();
+    g_beat = GetTickCount64();
+    {
+        Stage stage("the game's own player update");
+        g_originalPlayerUpdate(player, delta);
+    }
     if (!player) return;
+    Stage stage("this mod's player update");
     Vec2 move;
     const char* why = nullptr;
     auto* worker = g_worker.load();
@@ -514,6 +621,7 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     const std::uint64_t tick = GetTickCount64();
 
     State& s = g_state;
+    Stage stage("this mod's graph update");
     std::lock_guard lock(s.mutex);
     // The player runs more than one graph (first and third person). Only the
     // fullest skeleton is the body.
@@ -594,21 +702,21 @@ void OnGraphUpdate(RE::hkbBehaviorGraph* graph, const RE::hkbContext* context, f
     }
     // Speeds: running when the game would run. A walk is slower up or down a
     // slope; a run is not.
-    const bool fast = s.running && !s.sneaking;
-    Tuning tuning = g_settings.tuning;
-    if (fast) {
-        tuning.forwardSpeed = g_settings.runSpeed;
-        tuning.backSpeed = g_settings.runSpeed * 0.6f;
-        tuning.strafeSpeed = g_settings.runSpeed * 0.75f;
-    }
-    const float pace = (fast ? 1.0f : slopePace(s.posture.slope(), g_settings.posture.slope)) * (s.sneaking ? g_settings.sneakPace : 1.0f);
+    // Sneaking has two speeds of its own, by the same mode.
+    const bool fast = s.running;
+    const Tuning tuning0 = !s.sneaking ? (fast ? runTuning(g_settings.tuning, g_settings.runSpeed) : g_settings.tuning)
+                           : fast ? runTuning(g_settings.tuning, g_settings.sneakRunSpeed)
+                                  : sneakTuning(g_settings.tuning, g_settings.sneakSpeed);
+    Tuning tuning = tuning0;
+    input.fast = fast;
+    const float pace = fast ? 1.0f : slopePace(s.posture.slope(), g_settings.posture.slope);
     tuning.forwardSpeed *= pace;
     tuning.backSpeed *= pace;
     tuning.strafeSpeed *= pace;
     s.walker.tuning = tuning;
     s.walker.anchors = &g_anchors;
     // The clips are made at the speeds the gaits are set to, not at what a slope makes of them.
-    if (worker) worker->setGaits(g_settings.tuning, g_settings.runSpeed, g_settings.sneakPace);
+    if (worker) worker->setGaits(g_settings.tuning, g_settings.runSpeed, g_settings.sneakSpeed, g_settings.sneakRunSpeed);
     // Sneaking is asked of the model by its sentences. Until those are
     // baked the walk is generated upright and lowered afterwards.
     input.crouched = s.sneaking;
@@ -775,6 +883,7 @@ void ApplyPose(RE::hkbGenerator* generator, const RE::hkbContext* context, RE::h
     if (context->character != s.character) return;
     const auto* top = context->character->behaviorGraph.get();
     if (!top || context->behavior != top || generator != ActiveRoot(*top)) return;
+    Stage stage("this mod's pose write");
     std::lock_guard lock(s.mutex);
     // A stale registration (3D unloaded, address reused) stops being
     // refreshed by the update hook and must never be written through.
@@ -909,6 +1018,7 @@ void InstallGenerate(std::index_sequence<Indices...>) {
 RE::hkVector4 Steer(RE::bhkCharacterController* controller, const RE::hkVector4& native) {
     State& s = g_state;
     if (controller != s.controller || !g_settings.enabled || !g_settings.driveCapsule) return native;
+    Stage stage("this mod's capsule steering");
     std::lock_guard lock(s.mutex);
     if (s.controller != controller || !s.haveFrame || s.modelPerHavok <= 0 || GetTickCount64() - s.lastTick > 200) return native;
     if (!s.walker.owning()) return native;  // the game's body moves as the game moves it
@@ -1008,6 +1118,7 @@ void Install() {
         static ToggleSink sink;
         input->AddEventSink(&sink);
     }
+    std::thread(Watchdog).detach();
     SKSE::log::info("hooks installed");
     if (g_settings.enabled) EnsureWorker();
 }
@@ -1284,7 +1395,8 @@ void __stdcall RenderSettings() {
     g_gui.separatorText("Sneaking, standing");
     g_gui.checkbox("Also while sneaking", &s.sneak);
     g_gui.checkbox("Sneaking lowers the hips as well (off: the crouch is the sneak sentences' alone)", &s.sneakLower);
-    g_gui.sliderFloat("Sneaking speed (share of walking)", &s.sneakPace, 0.3f, 1.0f, "%.2f", 0);
+    g_gui.sliderFloat("Sneaking speed, walk mode (m/s)", &s.sneakSpeed, 0.4f, 2.0f, "%.2f", 0);
+    g_gui.sliderFloat("Sneaking speed, run mode (m/s)", &s.sneakRunSpeed, 1.0f, 4.2f, "%.2f", 0);
 
     g_gui.separatorText("Carriage");
     g_gui.sliderFloat("Lean into the walk (degrees)", &s.posture.lean, 0.0f, 10.0f, "%.1f", 0);
@@ -1317,7 +1429,8 @@ void __stdcall RenderSettings() {
         WriteSetting(L"RunSpeed", number(s.runSpeed, 2));
         WriteSetting(L"Sneaking", s.sneak ? "1" : "0");
         WriteSetting(L"SneakLower", s.sneakLower ? "1" : "0");
-        WriteSetting(L"SneakPace", number(s.sneakPace, 2));
+        WriteSetting(L"SneakSpeed", number(s.sneakSpeed, 2));
+        WriteSetting(L"SneakRunSpeed", number(s.sneakRunSpeed, 2));
         WriteSetting(L"SpeedUpHalflife", number(s.tuning.accelHalflife, 2));
         WriteSetting(L"SlowDownHalflife", number(s.tuning.decelHalflife, 2));
         WriteSetting(L"TurnHalflife", number(s.tuning.turnHalflife, 2));
@@ -1393,21 +1506,6 @@ void __stdcall RenderPrompts() {
     Line(std::format("Text encoder (CPU, {} threads): {}; {} waiting", g_settings.bakeThreads, baker->status(), g_bank.pendingCount()));
     BakingProgress();
     if (!g_gui.inputText) Line("This version of SKSE Menu Framework has no text box: edit [Prompts] in BettererWalkAndRun.ini instead.");
-    const char* section = "";
-    for (int k = 0; k < kKinds; ++k) {
-        const Kind kind = static_cast<Kind>(k);
-        const char* now = k >= static_cast<int>(Kind::SneakStand) ? "Sneaking" : k >= static_cast<int>(Kind::Run) ? "Running" : "Standing and walking";
-        if (std::strcmp(now, section) != 0) g_gui.separatorText(section = now);
-        const auto state = g_bank.state(kind);
-        const bool changed = g_bank.text(kind) != tidyPrompt(edits[k].data());
-        const char* mark = changed ? "edited" : state == PromptBank::State::Ready ? "baked" : state == PromptBank::State::Waiting ? "waiting to be baked"
-                           : state == PromptBank::State::Fallback ? "not baked: borrows walking's or standing's" : "no embedding";
-        if (g_gui.inputText) g_gui.inputText(std::format("{}##iw{}", kindInfo(kind).label, k).c_str(), edits[k].data(), edits[k].size(), 0, nullptr, nullptr);
-        else Line(std::format("{}: {}", kindInfo(kind).label, edits[k].data()));
-        g_gui.sameLine(0, -1);
-        Line(std::format("[{}]", mark));
-    }
-    g_gui.separatorText("Apply");
     if (g_gui.button("Use these sentences", {})) {
         int changed = 0;
         for (int k = 0; k < kKinds; ++k) {
@@ -1437,6 +1535,20 @@ void __stdcall RenderPrompts() {
         note = "The mod's own sentences are in use.";
     }
     if (!note.empty()) Line(note);
+    const char* section = "";
+    for (int k = 0; k < kKinds; ++k) {
+        const Kind kind = static_cast<Kind>(k);
+        const char* now = k >= static_cast<int>(Kind::SneakStand) ? "Sneaking" : k >= static_cast<int>(Kind::Run) ? "Running" : "Standing and walking";
+        if (std::strcmp(now, section) != 0) g_gui.separatorText(section = now);
+        const auto state = g_bank.state(kind);
+        const bool changed = g_bank.text(kind) != tidyPrompt(edits[k].data());
+        const char* mark = changed ? "edited" : state == PromptBank::State::Ready ? "baked" : state == PromptBank::State::Waiting ? "waiting to be baked"
+                           : state == PromptBank::State::Fallback ? "not baked: borrows walking's or standing's" : "no embedding";
+        if (g_gui.inputText) g_gui.inputText(std::format("{}##iw{}", kindInfo(kind).label, k).c_str(), edits[k].data(), edits[k].size(), 0, nullptr, nullptr);
+        else Line(std::format("{}: {}", kindInfo(kind).label, edits[k].data()));
+        g_gui.sameLine(0, -1);
+        Line(std::format("[{}]", mark));
+    }
 }
 
 void RegisterMenu() {

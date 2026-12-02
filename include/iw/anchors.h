@@ -53,11 +53,14 @@ private:
 bool anchored(Kind kind);
 // The settings of a run: the plugin's and the simulator's.
 Tuning runTuning(const Tuning& walking, float runSpeed);
+// The settings of a sneak in walk mode: the walk's, at the sneak's speed.
+Tuning sneakTuning(const Tuning& walking, float sneakSpeed);
 // The speeds the game's gaits are walked at.
 struct Gaits {
     const Tuning* walking = nullptr;
     float runSpeed = 3.0f;   // forward, metres per second
-    float sneakPace = 1.0f;  // a sneak's share of walking speed
+    float sneakSpeed = 1.3f;     // sneaking in walk mode, forward
+    float sneakRunSpeed = 2.6f;  // sneaking in run mode, forward
 };
 // The settings the kind is generated under, and the speed that comes to.
 Tuning anchorTuning(Kind kind, const Gaits& gaits);
