@@ -44,18 +44,24 @@ bool globals(const Rig& rig, const Xform* local, Xform* global) {
 Vec3 hipOffset() { return (offsetOf(kLeftLeg) + offsetOf(kRightLeg)) * 0.5f; }
 
 // Two-bone solve on global transforms: thigh `a`, calf `b`, foot `c`.
-// Keeps the knee on the side the incoming pose already bends toward.
-void solveLeg(Xform* g, int a, int b, int c, Vec3 target, Vec3 bend) {
+// Keeps the knee on the side the incoming pose already bends toward, and
+// where that leg is all but straight, toward `forward`: the way the hips and
+// the foot point, which is where a knee bends.
+void solveLeg(Xform* g, int a, int b, int c, Vec3 target, Vec3 bend, Vec3 forward) {
     const Vec3 hip = g[a].pos;
     const float upper = (g[b].pos - hip).length(), lower = (g[c].pos - g[b].pos).length();
     Vec3 reach = target - hip;
-    // Never fully straight: a locked knee pops and reads as hyperextension.
-    const float distance = std::clamp(reach.length(), std::fabs(upper - lower) + 1e-3f, (upper + lower) * 0.9985f);
+    // Never fully straight, and eased over the last of the way there: a
+    // knee that locks pops and reads as hyperextension.
+    const float distance = softReach(std::max(reach.length(), std::fabs(upper - lower) + 1e-3f), upper + lower);
     const Vec3 axis = reach.normalized();
-    // Bend toward the generated knee; fall back to the transferred pose, then
-    // to straight ahead, when the generated leg is itself straight.
-    Vec3 pole = bend - axis * bend.dot(axis);
-    if (pole.length() < 0.02f * bend.length()) pole = (g[b].pos - hip) - axis * (g[b].pos - hip).dot(axis);
+    // Bend toward the generated knee. The straighter the generated leg, the
+    // less its knee says about which way and the more that is noise: the
+    // bend then comes round to forward, smoothly, instead of flicking about.
+    Vec3 pole = (bend - axis * bend.dot(axis)) * (1.0f / std::max(bend.length(), 1e-6f));
+    const Vec3 ahead = forward - axis * forward.dot(axis);
+    if (ahead.length() > 1e-3f) pole = pole + ahead.normalized() * 0.1f;
+    if (pole.length() < 1e-3f) pole = (g[b].pos - hip) - axis * (g[b].pos - hip).dot(axis);
     if (pole.length() < 1e-3f * upper) pole = Vec3{0, 1, 0} - axis * axis.y;
     pole = pole.normalized();
     const float along = (upper * upper - lower * lower + distance * distance) / (2 * distance);
@@ -254,7 +260,11 @@ bool fromModel(const Rig& rig, const Pose& pose, Xform* local) {
         const Vec3 hipsNow = (current[thighs[0]].pos + current[thighs[1]].pos) * 0.5f;
         const Vec3 ankle = hipsNow + modelToSkyrim(positions[thighJoint + 2] - modelHips) * toUnits;
         const Vec3 bend = modelToSkyrim(positions[thighJoint + 1] - positions[thighJoint]);
-        solveLeg(current.data(), a, b, c, ankle, bend);
+        Vec3 sole = positions[thighJoint + 3] - positions[thighJoint + 2];
+        sole.y = 0;
+        const float heading = headingOf(positions);
+        const Vec3 forward = modelToSkyrim(Vec3{std::sin(heading), 0, std::cos(heading)} + (sole.length() > 0.02f ? sole.normalized() : Vec3{}));
+        solveLeg(current.data(), a, b, c, ankle, bend, forward);
         local[a].rot = (current[rig.parents[a]].rot.conj() * current[a].rot).normalized();
         local[b].rot = (current[rig.parents[b]].rot.conj() * current[b].rot).normalized();
         local[c].rot = (current[rig.parents[c]].rot.conj() * current[c].rot).normalized();

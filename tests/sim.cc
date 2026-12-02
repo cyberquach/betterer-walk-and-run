@@ -5,7 +5,7 @@
 //
 //   sim MODELS_DIR LIBONNXRUNTIME [--prompts DIR] [--script tour|forward|forwardrun|steer|run|sneak]
 //       [--ground flat|ramp|stairs|stairsdown] [--latency S|real] [--fps N] [--run-speed V]
-//       [--always] [--crouch] [--hunched] [--threads N] [--dump FILE]
+//       [--always] [--crouch] [--hunched] [--idle reach|stand|off] [--threads N] [--dump FILE]
 //       [--stand FILE] [--prompt KIND "sentence"] [--guidance TEXT PATH]
 //       [--anchors off|DIR] [--anchor SECONDS EVERY]
 // Other scripts: long, longrun, sneakexit, mixed, cycle (walk, stop, run, over and over).
@@ -63,6 +63,9 @@ std::vector<Segment> cycles(int count) {
     return out;
 }
 const std::vector<Segment> kCycle = cycles(5);
+// From a stand, off the other way and to a side: a turn on the spot, then the walk.
+const std::vector<Segment> kAbout = {{"stand", 0.6f, {0, 0}, 0}, {"about", 5.0f, {0, -1}, 0}, {"stop", 3.0f, {0, 0}, 0}, {"to the left", 4.0f, {-1, 0}, 0},
+                                     {"stop", 3.0f, {0, 0}, 0}, {"run about", 4.0f, {0, -1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 const std::vector<Segment> kForwardRun = {{"stand", 0.6f, {0, 0}, 0}, {"run forward", 14.0f, {0, 1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 const std::vector<Segment> kForward = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 12.0f, {0, 1}, 0}, {"stop", 3.0f, {0, 0}, 0}};
 // Mouse steering: the facing sweeps while walking.
@@ -70,6 +73,9 @@ const std::vector<Segment> kForward = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 1
 const std::vector<Segment> kFlick = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"sweep", 0.4f, {0, 1}, 90}, {"forward", 3.6f, {0, 1}, 90},
                                      {"sweep", 0.3f, {0, 1}, -30}, {"forward", 3.7f, {0, 1}, -30}, {"forward", 4.0f, {0, 1}, 60},
                                      {"sweep", 0.6f, {0, 1}, 240}, {"forward", 3.4f, {0, 1}, 240}};
+// Going off to a side of ahead and letting the side key go, and the other way about: an eighth of a turn at once.
+const std::vector<Segment> kVeer = {{"stand", 0.6f, {0, 0}, 0}, {"aside", 4.0f, {0, 1}, 45}, {"ahead", 4.0f, {0, 1}, 0}, {"aside", 4.0f, {0, 1}, -45},
+                                    {"run aside", 4.0f, {0, 1}, 0}, {"run ahead", 4.0f, {0, 1}, 45}, {"run across", 4.0f, {0, 1}, -45}};
 const std::vector<Segment> kSteer = {{"stand", 0.6f, {0, 0}, 0}, {"forward", 3.0f, {0, 1}, 0}, {"sweep", 8.0f, {0, 1}, 360}, {"forward", 3.0f, {0, 1}, 360}};
 
 float terrain(const std::string& kind, Vec2 at) {
@@ -121,6 +127,9 @@ int main(int argc, char** argv) {
     std::vector<std::pair<std::string, std::string>> sentences;
     float latency = 0.3f, fps = 60, runSpeed = 4.2f;
     bool crouch = false, hunched = false, always = false;
+    // The idle the "game" plays underneath: "stand", the stand itself; "reach", bent forward
+    // with a hand out, turned a little; "off", none shown, as before the stop was generated into it.
+    std::string idleKind = "reach";
     // As under a mod that turns the character to the way the keys point, at
     // this many radians a second, and hands on only "forward": with the way
     // it is turning to told ahead, or not.
@@ -143,8 +152,10 @@ int main(int argc, char** argv) {
         else if (a == "--anchors") anchorDir = next();
         else if (a == "--anchor") { walker0.anchorSeconds = std::stof(next()); walker0.anchorEvery = std::stof(next()); }
         else if (a == "--face") walker0.faceTravel = std::string(next()) == "travel";
+        else if (a == "--turn-first") walker0.turnFirst = std::string(next()) != "off";
         else if (a == "--turned") { turnedRate = std::stof(next()); turnedAim = std::string(next()) == "aim"; }
         else if (a == "--turn-lead") walker0.turnLead = std::stof(next());
+        else if (a == "--turn-halflife") walker0.turnHalflife = std::stof(next());
         else if (a == "--stairs-at") walker0.stairsAt = std::stof(next());
         else if (a == "--ahead") walker0.keepAhead = std::stof(next());
         else if (a == "--waypoints") walker0.waypointFrames = std::stoi(next());
@@ -155,6 +166,7 @@ int main(int argc, char** argv) {
         else if (a == "--arms") { carriage.runArms = std::stof(next()); carriage.sneakArms = std::stof(next()); }
         else if (a == "--hunched") hunched = true;
         else if (a == "--always") always = true;
+        else if (a == "--idle") idleKind = next();
         else if (a == "--accel") { walker0.accelHalflife = std::stof(next()); walker0.decelHalflife = walker0.accelHalflife * 0.67f; }
         else if (a == "--ground") ground = next();
         else if (a == "--walk-speed") walkSpeed = std::stof(next());
@@ -207,7 +219,7 @@ int main(int argc, char** argv) {
         return std::printf("standing pose written to %s (hips %.3f m up)\n", standOut.c_str(), stand.root.y), 0;
     }
 
-    const std::vector<Segment>& segments = script == "long" ? kLong : script == "longrun" ? kLongRun : script == "sneakexit" ? kSneakExit : script == "mixed" ? kMixed : script == "cycle" ? kCycle : script == "flick" ? kFlick : script == "forward" ? kForward : script == "steer" ? kSteer : script == "run" ? kRun : script == "forwardrun" ? kForwardRun : script == "sneak" ? kSneak : kTour;
+    const std::vector<Segment>& segments = script == "long" ? kLong : script == "longrun" ? kLongRun : script == "sneakexit" ? kSneakExit : script == "mixed" ? kMixed : script == "about" ? kAbout : script == "cycle" ? kCycle : script == "flick" ? kFlick : script == "forward" ? kForward : script == "steer" ? kSteer : script == "veer" ? kVeer : script == "run" ? kRun : script == "forwardrun" ? kForwardRun : script == "sneak" ? kSneak : kTour;
     Walker walker;
     walker.tuning = walker0;
     // Each kind's clip, generated the first time the kind is asked for, as
@@ -244,6 +256,7 @@ int main(int argc, char** argv) {
     double modelMs = 0;
     int runs = 0;
     float previousFacing = 0;
+    Pose lastRaw = standPose();
     std::printf("%-16s %6s %6s %7s %7s %6s %6s %6s %6s %6s %5s %5s\n", "segment", "asked", "moved", "heading", "gap cm", "slide", "knee-", "knee+", "hips", "float", "tilt", "gens");
 
     for (const Segment& segment : segments) {
@@ -251,7 +264,7 @@ int main(int argc, char** argv) {
         // Per-segment measurements, over its second half so starts and stops do not blur them.
         float moved = 0, headingError = 0, gapSum = 0, slide = 0, slideTime = 0, kneeLow = 180, kneeHigh = 0, hipsSum = 0, floatSum = 0, tiltSum = 0;
         int counted = 0, skewN = 0;
-        float skewSum = 0, skewPeak = 0;
+        float skewSum = 0, skewPeak = 0, narrowest = 1e9f;
         // Stride times: from one planting of the left foot to the next.
         double plantedAt = -1;
         bool wasDown = true;
@@ -297,7 +310,27 @@ int main(int argc, char** argv) {
                 else walker.failed(flights[i].request, now);
                 flights.erase(flights.begin() + static_cast<std::ptrdiff_t>(i));
             }
+            // Underneath, the "game" is in its idle from a third of a second after the keys are let go.
+            static double letGo = -1;
+            if (segment.move.length() > 0.1f) letGo = -1;
+            else if (letGo < 0) letGo = now;
+            Pose idleLocal = standPose();
+            if (idleKind == "reach") idleLocal = placed(reachPose(standPose(), Vec3{0.1f, 0.8f, 0.45f}, nullptr), 0.3f, {0.03f, 0.02f});
+            idleLocal.root.y += 0.004f * std::sin(static_cast<float>(now) * 1.6f);  // it breathes
+            const bool wasOwning = walker.owning();
+            if (wasOwning && idleKind != "off" && letGo >= 0 && now - letGo > 0.33) walker.observeRest(now, idleLocal);
             walker.update(now);
+            if (wasOwning && !walker.owning()) {
+                // Handed back: how far what was last shown is from what the game shows now.
+                const Positions was = positionsOf(lastRaw), is = positionsOf(turned(idleLocal, facing, capsule));
+                float worst = 0, sum = 0;
+                for (int j = 0; j < kJoints; ++j) {
+                    const float d = (was[j] - is[j]).length();
+                    worst = std::max(worst, d), sum += d;
+                }
+                std::printf("%-16s handed back (%s) %.2f s after the keys were let go: joints %.3f m from the game's idle on average, %.3f at most\n", "",
+                            walker.lastRelease(), now - letGo, sum / kJoints, worst);
+            }
             ensureAnchor(walker.wantedKind());
             Request request;
             if (walker.makeRequest(now, &request)) {
@@ -315,14 +348,15 @@ int main(int argc, char** argv) {
                 // The "game" shows its idle: the stand, where the capsule is. As in the game,
                 // this comes after the controller has been asked for a request.
                 // Or a landing from a jump: knees bent, bent over.
-                Pose idle = placed(standPose(), facing, capsule);
+                Pose idle = idleKind == "off" ? placed(standPose(), facing, capsule) : turned(idleLocal, facing, capsule);
                 if (hunched) idle = reachPose(idle, Vec3{capsule.x, 0.45f, capsule.z} + Vec3{std::sin(facing), 0, std::cos(facing)} * 0.4f, nullptr);
                 walker.observeNative(now, idle);
                 feet.reset();
                 posture.reset();
             }
-            Pose shown = walker.owning() ? walker.sample(now) : placed(standPose(), facing, capsule);
+            Pose shown = walker.owning() ? walker.sample(now) : idleKind == "off" ? placed(standPose(), facing, capsule) : turned(idleLocal, facing, capsule);
             const Pose raw = shown;
+            lastRaw = raw;
             if (walker.owning()) {
                 // The capsule follows the generated hips, as the plugin steers it.
                 const Vec2 drive = walker.velocity(now) + (shown.rootXZ() - capsule) * 4.0f;
@@ -374,14 +408,17 @@ int main(int argc, char** argv) {
             }
             // The change itself: how far the body faces from the way it is
             // going over the first second and a half of the segment.
-            if (walker.owning() && static_cast<float>(f) * dt < 1.5f) {
+            if (walker.owning() && static_cast<float>(f) * dt < (std::getenv("IW_TRACE") ? 3.0f : 1.5f)) {
                 const Vec2 going = walker.velocity(now);
                 if (std::getenv("IW_TRACE") && f % 6 == 0)
-                    std::printf("  t %.1f speed %.2f going %+4.0f body %+4.0f\n", static_cast<float>(f) * dt, going.length(),
-                                headingOf(going) * 180 / kPi, headingOf(raw) * 180 / kPi);
+                    std::printf("  t %.1f speed %.2f going %+4.0f body %+4.0f %s\n", static_cast<float>(f) * dt, going.length(),
+                                headingOf(going) * 180 / kPi, headingOf(raw) * 180 / kPi, kindInfo(walker.stats().kind).key);
                 if (going.length() > 0.3f) {
                     const float skew = std::fabs(wrapAngle(headingOf(raw) - headingOf(going))) * 180 / kPi;
                     skewSum += skew, ++skewN, skewPeak = std::max(skewPeak, skew);
+                    // Left foot to the left of the right one: below nothing, the legs are crossed.
+                    const float hips = headingOf(raw);
+                    narrowest = std::min(narrowest, (p[kLeftFoot] - p[kRightFoot]).dot(Vec3{std::cos(hips), 0, -std::sin(hips)}));
                 }
             }
             if (f >= frames / 2 && walker.owning()) {
@@ -426,7 +463,7 @@ int main(int argc, char** argv) {
                     headingError / n * 180 / kPi, gapSum / n * 100, slide / planted, kneeLow, kneeHigh, hipsSum / n,
                     floatSum / std::max(slideTime / dt, 1.0f), tiltSum / n, static_cast<unsigned long long>(walker.stats().generations - generationsBefore),
                     walker.owning() ? "" : (std::string("  [game: ") + walker.lastRelease() + "]").c_str());
-        if (skewN) std::printf("%-16s at the change the body faces %.0f degrees off its way on average, %.0f at most\n", "", skewSum / static_cast<float>(skewN), skewPeak);
+        if (skewN) std::printf("%-16s at the change the body faces %.0f degrees off its way on average, %.0f at most; the feet are %.0f cm apart at the narrowest\n", "", skewSum / static_cast<float>(skewN), skewPeak, narrowest * 100);
         if (strideHigh > 0) std::printf("%-16s strides %.2f..%.2f s\n", "", strideLow, strideHigh);
     }
     const auto& s = walker.stats();

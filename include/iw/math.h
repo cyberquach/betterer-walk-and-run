@@ -190,6 +190,17 @@ inline Mat3 fromCont6d(const float* d) {
 }
 
 // Fraction of a gap that remains after `dt` when it halves every `halflife`.
+// How far a two-bone limb of length `chain` is stretched toward something
+// `distance` away: all the way while it is well bent, and over its last
+// degrees ever more slowly, never quite straight. A limb clamped at its full
+// length snaps straight and locks there, which reads as a hyperextended knee
+// that pops; eased, it straightens as a leg does.
+inline float softReach(float distance, float chain) {
+    const float soft = 0.008f * chain, from = 0.998f * chain - soft;
+    if (distance <= from) return distance;
+    return from + soft * (1.0f - std::exp(-(distance - from) / soft));
+}
+
 inline float decay(float dt, float halflife) {
     return halflife > 1e-5f ? std::exp(-0.69314718f * dt / halflife) : 0.0f;
 }

@@ -38,6 +38,7 @@ struct Settings {
     bool footRays = true;
     bool sneak = true;           // also generated while sneaking
     bool sneakLower = true;      // sneaking also lowers the hips afterwards, whatever the sentence gives
+    bool quietFootIk = true;     // the game's own foot placement is off while the body is generated
     bool bakePrompts = true;     // new sentences are encoded in game, on the CPU
     int bakeThreads = 6;
     float runSpeed = 4.2f;       // metres per second when the game is in run mode
@@ -99,8 +100,10 @@ void LoadSettings() {
     s.hotkey = static_cast<std::uint32_t>(ReadInt(L"Hotkey", static_cast<int>(s.hotkey)));
     s.driveCapsule = ReadInt(L"DriveCapsule", 1) != 0;
     s.tuning.faceTravel = ReadInt(L"FaceTravel", 1) != 0;
+    s.tuning.turnFirst = ReadInt(L"TurnOnTheSpot", s.tuning.turnFirst ? 1 : 0) != 0;
     s.keepNativeHead = ReadInt(L"KeepNativeHead", 0) != 0;
     s.footRays = ReadInt(L"FootRaycasts", 1) != 0;
+    s.quietFootIk = ReadInt(L"GameFootIkOff", 1) != 0;
     s.sneak = ReadInt(L"Sneaking", 1) != 0;
     s.tuning.accelHalflife = ReadFloat(L"SpeedUpHalflife", s.tuning.accelHalflife, 0.05f, 1.5f);
     s.tuning.decelHalflife = ReadFloat(L"SlowDownHalflife", s.tuning.decelHalflife, 0.05f, 1.5f);
@@ -138,6 +141,7 @@ void LoadSettings() {
     s.tuning.backSpeed = ReadFloat(L"BackSpeed", s.tuning.backSpeed, 0.3f, 1.6f);
     s.tuning.strafeSpeed = ReadFloat(L"StrafeSpeed", s.tuning.strafeSpeed, 0.3f, 1.6f);
     s.tuning.standSeconds = ReadFloat(L"StandSeconds", s.tuning.standSeconds, 0.0f, 30.0f);
+    s.tuning.idleInto = ReadInt(L"StopIntoIdle", s.tuning.idleInto ? 1 : 0) != 0;
 }
 
 // ------------------------------------------------------------------- state
@@ -325,6 +329,24 @@ RE::hkQsTransform* PoseTrack(RE::hkbGeneratorOutput* output, int* count) {
         return nullptr;
     *count = t.numData;
     return reinterpret_cast<RE::hkQsTransform*>(reinterpret_cast<std::byte*>(tracks) + t.dataOffset);
+}
+
+// The game's own foot placement runs after the graph, on whatever pose came
+// out of it, and by the foot timing of the animation the graph is playing
+// underneath: on a generated pose it pins feet that are stepping and
+// stretches the legs after them. This turns it down for this evaluation, to
+// `share` of what the graph asked for.
+void QuietFootIk(RE::hkbGeneratorOutput* output, float share) {
+    if (!output || !output->tracks) return;
+    auto* tracks = output->tracks;
+    const auto& master = tracks->masterHeader;
+    using Header = RE::hkbGeneratorOutput::TrackHeader;
+    const int index = static_cast<int>(RE::hkbGeneratorOutput::StandardTracks::kFootIkControls);
+    const int headerBytes = static_cast<int>(sizeof(master)) + master.numTracks * static_cast<int>(sizeof(Header));
+    if (master.numTracks <= index || master.numTracks > 25 || master.numBytes < headerBytes) return;
+    auto* headers = reinterpret_cast<Header*>(reinterpret_cast<std::byte*>(tracks) + sizeof(master));
+    Header& t = headers[index];
+    if (std::isfinite(t.onFraction) && t.onFraction > 0) t.onFraction *= std::clamp(share, 0.0f, 1.0f);
 }
 
 // The node whose Generate produces the final pose of the top-level graph.
@@ -936,6 +958,7 @@ void ApplyPose(RE::hkbGenerator* generator, const RE::hkbContext* context, RE::h
         if (s.lastWrote) {
             WritePose(s, {s.lastOut, s.lastOutRoot}, track, count);
             WriteHeld(s, native.data(), track, count);
+            if (g_settings.quietFootIk) QuietFootIk(output, 1.0f - s.held);
         }
         return;
     }
@@ -963,6 +986,11 @@ void ApplyPose(RE::hkbGenerator* generator, const RE::hkbContext* context, RE::h
     Channels target = nativeChannels;
     bool generated = false;
     if (owning) {
+        // What the game is showing underneath: at a stand its idle, the pose
+        // the stop is generated into. Not while the hips are lowered after
+        // generation for a sneak, which would lower that pose once more.
+        Pose under;
+        if (!(s.sneaking && !s.crouchClips) && toModel(s.rig, native.data(), &under)) s.walker.observeRest(now, under);
         if (Retarget(s, Shown(s, now, dt, continuous), native.data(), out.data())) {
             target = Collect(s.rig, out.data());
             generated = true;
@@ -1022,6 +1050,8 @@ void ApplyPose(RE::hkbGenerator* generator, const RE::hkbContext* context, RE::h
     s.held = continuous ? held + (s.held - held) * decay(dt, g_settings.blendSeconds * 0.25f) : held;
     WritePose(s, shown, track, count);
     WriteHeld(s, native.data(), track, count);
+    // Eased out and back in with the hand-over, as the held bones are.
+    if (g_settings.quietFootIk) QuietFootIk(output, 1.0f - s.held);
     ++s.written;
 }
 
@@ -1367,6 +1397,9 @@ void __stdcall RenderStatus() {
     Row("Clips used", std::format("{} ({} unusable, {} late), answered in {:.0f} ms", w.generations, w.rejected, w.late, w.latency * 1000));
     Row("Takeovers", std::format("{} ({} hand-backs), {} frames written", w.takeovers, s.releases, s.written));
     Row("Holds", std::format("{} so far, {} poses last request", w.holds, w.held));
+    Row("Turns on the spot", std::format("{}{}", w.spins, w.spinning ? ", turning now" : ""));
+    Row("Into the idle", w.landingIn >= 0 ? std::format("arriving in the game's idle pose in {:.1f} s; {} times so far", w.landingIn, w.landings)
+                                          : std::format("{} stops ended in the game's idle pose", w.landings));
     Row("Hips off", std::format("{:.2f} m from the capsule, pulled back {} times", s.bodyOff, s.leashed));
     if (*s.poseSkip) Row("Pose", s.poseSkip);
 
@@ -1450,6 +1483,7 @@ std::vector<std::pair<const wchar_t*, std::string>> SettingsText() {
         {L"BackSpeed", number(s.tuning.backSpeed, 2)},
         {L"StrafeSpeed", number(s.tuning.strafeSpeed, 2)},
         {L"StandSeconds", number(s.tuning.standSeconds, 0)},
+        {L"StopIntoIdle", s.tuning.idleInto ? "1" : "0"},
         {L"RunSpeed", number(s.runSpeed, 2)},
         {L"Sneaking", s.sneak ? "1" : "0"},
         {L"SneakLower", s.sneakLower ? "1" : "0"},
@@ -1477,8 +1511,10 @@ std::vector<std::pair<const wchar_t*, std::string>> SettingsText() {
         {L"SneakLean", number(s.posture.crouchLean, 0)},
         {L"DriveCapsule", s.driveCapsule ? "1" : "0"},
         {L"FaceTravel", s.tuning.faceTravel ? "1" : "0"},
+        {L"TurnOnTheSpot", s.tuning.turnFirst ? "1" : "0"},
         {L"KeepNativeHead", s.keepNativeHead ? "1" : "0"},
         {L"FootRaycasts", s.footRays ? "1" : "0"},
+        {L"GameFootIkOff", s.quietFootIk ? "1" : "0"},
         {L"GroundAdapt", number(s.ground, 2)},
         {L"BlendSeconds", number(s.blendSeconds, 2)},
     };
@@ -1505,6 +1541,8 @@ void __stdcall RenderSettings() {
     g_gui.checkbox("Use vanilla idle animations", &s.vanillaIdle);
     if (s.vanillaIdle || s.walkOnly)
         g_gui.sliderFloat("Seconds of standing before the game's idle takes over (0 never)", &s.tuning.standSeconds, 0.0f, 30.0f, "%.0f", 0);
+    if ((s.vanillaIdle || s.walkOnly) && s.tuning.standSeconds > 0)
+        g_gui.checkbox("Stop into the idle's own pose (handed back as the body arrives in it, without the wait)", &s.tuning.idleInto);
     g_gui.checkbox("Only while the game's walk mode is on (Caps Lock by default)", &s.walkOnly);
     Line(s.walkOnly ? "Generated only in walk mode, from the first step."
          : s.vanillaIdle ? "Generated outside combat while moving; standing still is the game's idle."
@@ -1518,10 +1556,12 @@ void __stdcall RenderSettings() {
     g_gui.sliderFloat("Backward speed (m/s)", &s.tuning.backSpeed, 0.3f, 1.6f, "%.2f", 0);
     g_gui.sliderFloat("Sideways speed (m/s)", &s.tuning.strafeSpeed, 0.3f, 1.6f, "%.2f", 0);
     g_gui.checkbox("Body turns to face the way it is going (off: faces the camera's way, steps sideways and back)", &s.tuning.faceTravel);
+    if (s.tuning.faceTravel)
+        g_gui.checkbox("From a stand, a walk the other way turns on the spot first (a run leans round as it goes)", &s.tuning.turnFirst);
     g_gui.sliderFloat("Running speed (m/s)", &s.runSpeed, 2.2f, 4.2f, "%.2f", 0);
     g_gui.sliderFloat("Speeding up (half-life, s)", &s.tuning.accelHalflife, 0.05f, 1.5f, "%.2f", 0);
     g_gui.sliderFloat("Slowing down (half-life, s)", &s.tuning.decelHalflife, 0.05f, 1.5f, "%.2f", 0);
-    g_gui.sliderFloat("Turning the way of travel (half-life, s)", &s.tuning.turnHalflife, 0.05f, 1.0f, "%.2f", 0);
+    g_gui.sliderFloat("Turning the way of travel (half-life, s; longer bends the path round more gently)", &s.tuning.turnHalflife, 0.05f, 1.0f, "%.2f", 0);
 
     g_gui.separatorText("Generation");
     g_gui.sliderFloat("How strongly the sentence pulls (ARDY 3.5)", &s.tuning.textGuidance, 0.0f, 8.0f, "%.1f", 0);
@@ -1555,6 +1595,7 @@ void __stdcall RenderSettings() {
     g_gui.checkbox("Capsule follows the generated walk", &s.driveCapsule);
     g_gui.checkbox("Keep the game's head and neck animation", &s.keepNativeHead);
     g_gui.checkbox("Measure the ground under each foot with rays", &s.footRays);
+    g_gui.checkbox("Switch the game's own foot placement off while the body is generated (on: no feet pinned by the game's animation)", &s.quietFootIk);
     g_gui.sliderFloat("Feet and hips follow slopes and stairs (0 off)", &s.ground, 0.0f, 1.5f, "%.2f", 0);
     g_gui.sliderFloat("Blend to and from the game's animation (s)", &s.blendSeconds, 0.05f, 1.0f, "%.2f", 0);
 

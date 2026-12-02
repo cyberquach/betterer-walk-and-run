@@ -29,6 +29,8 @@ struct Tuning {
     // How the wanted velocity follows the input: the speed eases up and down,
     // the direction turns, each on its own spring.
     float accelHalflife = 0.35f, decelHalflife = 0.35f;
+    // Facing the way it goes, this is also how the path ahead bends from the
+    // way the body is going on to a new one: longer, a wider and gentler bend.
     float turnHalflife = 0.35f;
     float runAt = 2.2f;          // metres per second from which the run sentences are used
     // Rise per metre along the way from which a walk forward is generated
@@ -36,6 +38,10 @@ struct Tuning {
     float stairsAt = 0.0f;
     float keepAhead = 1.2f;      // seconds of generated motion kept ahead before generating again
     float standSeconds = 2.0f;   // hand back to the game after standing this long; 0 never
+    // Coming to a stand, the body is generated into the pose the game's idle
+    // is showing underneath and handed back as it arrives there, instead of
+    // after standSeconds of a stand of the model's own.
+    bool idleInto = true;
     float maxLead = 0.8f;        // longest model delay planned for, seconds
     // How strongly the sentence and the constraints pull (classifier-free guidance).
     float textGuidance = 2.0f, pathGuidance = 1.5f;
@@ -46,6 +52,10 @@ struct Tuning {
     // not a change from a walk to a sidestep under a body that looks ahead.
     // Off, the body faces where the input's facing says and steps sideways or back.
     bool faceTravel = true;
+    // From a stand, a walk that is to go far from the way the body faces
+    // begins with a turn on the spot, under the turning sentence, and steps
+    // off once the body faces the way. A run leans round as it goes.
+    bool turnFirst = true;
     float turnLead = 0.35f;      // seconds a slow, steady turn of the facing is led by
     // After every change of the kind of movement, and every so often within
     // one, the body is held this long to whole poses of the kind's own clip
@@ -87,6 +97,8 @@ struct Request {
     float facing = 0;
     bool first = false;
     std::vector<Pose> lead;  // on a first request, the history itself
+    double landing = -1;     // when these frames arrive in the game's idle pose, if they do
+    std::vector<float> way;  // the heading the path runs at on every frame generated, not wrapped
 };
 
 class Walker {
@@ -98,6 +110,10 @@ public:
     void reset();
     // The pose the game shows while the body is its own; generation continues it.
     void observeNative(double now, const Pose& pose);
+    // The pose the game's own animation is in underneath while the body is
+    // generated: in the character's own frame, the capsule at the origin,
+    // facing +Z. At a stand it is the idle the body will be handed back to.
+    void observeRest(double now, const Pose& pose);
     void setInput(const Input& input) { input_ = input; }
     // Once per frame, after setInput.
     void update(double now);
@@ -123,6 +139,10 @@ public:
         int constraints = 0;   // values the last request fixed
         int held = 0;          // whole poses of the kind's clip in the last request
         std::uint64_t holds = 0;  // times the body has been held to a clip
+        std::uint64_t landings = 0;  // times it was handed back in the game's idle pose
+        float landingIn = -1;     // seconds until it arrives there; below 0, not on its way
+        std::uint64_t spins = 0;  // walks begun with a turn on the spot
+        bool spinning = false;
         Kind kind = Kind::Stand;  // the sentence the last request was made under
         float latency = 0;     // seconds from request to delivery, smoothed
         float lead = 0;        // seconds ahead the last request was made for
@@ -166,6 +186,8 @@ private:
     bool nativeHistory(double from, Pose* history) const;
     void fill(double now, long long commit, double start, const Pose* history, bool first, Request* request);
     void beginAnchor(Kind kind, const Anchor& anchor, double start, const Pose& from);
+    bool landable(double now) const;
+    float spinTo(float from, float to) const;
 
     State state_ = State::Native;
     Input input_;
@@ -179,9 +201,21 @@ private:
     std::uint64_t nextId_ = 1, pending_ = 0;
     Vec2 shift_;
     int stairs_ = 0;  // +1 going up stairs, -1 down
+    bool spinning_ = false;  // turning on the spot before a walk
+    float spinSign_ = 1;     // the way round it began
+    std::uint64_t spins_ = 0;
     Kind anchorKind_ = Kind::Count;  // the kind the body was last held to
     double anchorFrom_ = 0;
     int anchorOffset_ = 0;           // the clip's frame at anchorFrom_
+    // The game's pose underneath, and since when it has been keeping still.
+    Pose rest_;
+    Positions restJoints_{};
+    double restAt_ = -1e9, restSince_ = 0;
+    // When the body is to arrive in it, and the arrival the stream holds.
+    double landAt_ = -1, landedAt_ = -1;
+    // The heading the last path ran at: at planFrom_, and after each of its frames.
+    std::array<float, kGenerated + 1> planWay_{};
+    double planFrom_ = -1e9;
     std::uint32_t splice_ = 0;
     Stats stats_;
     const char* lastRelease_ = "";

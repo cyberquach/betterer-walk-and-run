@@ -95,7 +95,7 @@ void solveLeg(Pose* pose, int side, Vec3 target) {
     // round with that line to its new direction.
     const Vec3 line = (p[c] - hip).normalized();
     Vec3 bend = (p[b] - hip) - line * (p[b] - hip).dot(line);
-    bend = bend + (forward - line * forward.dot(line)) * (0.04f * upper);
+    bend = bend + (forward - line * forward.dot(line)) * (0.08f * upper);
     Vec3 pole = Quat::between(line, axis).rotate(bend);
     pole = pole - axis * pole.dot(axis);
     if (pole.length() < 1e-4f * upper) pole = Vec3{0, 1, 0} - axis * axis.y;

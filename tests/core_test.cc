@@ -165,6 +165,64 @@ static void walking() {
     CHECK(walker.owning());
 }
 
+// A stop is generated into the pose the game's idle shows underneath, and the
+// body handed back as it arrives there.
+static void landing() {
+    for (bool into : {true, false}) {
+        Walker walker;
+        walker.tuning.idleInto = into;
+        double now = 0, letGo = -1, releasedAt = -1;
+        const float dt = 1.0f / 60;
+        Input input;
+        input.active = true;
+        input.move = {0, 1};
+        // The idle: the stand, turned a little and a little lower, off the capsule's middle.
+        Pose idle = placed(standPose(), 0.2f, {0.02f, 0.01f});
+        idle.root.y -= 0.03f;
+        struct Flight { Request request; double due; };
+        std::vector<Flight> flights;
+        int landings = 0, most = 0;
+        double arrival = -1;
+        for (int f = 0; f < 900 && releasedAt < 0; ++f, now += dt) {
+            if (f == 400) input.move = {}, letGo = now;
+            const bool owned = walker.owning();
+            if (!owned) walker.observeNative(now, standPose());
+            // Underneath the game steps on for a moment after the keys are let go, then idles.
+            else if (letGo >= 0) walker.observeRest(now, now - letGo < 0.3 ? translated(idle, {0, static_cast<float>(now)}) : idle);
+            walker.setInput(input);
+            walker.update(now);
+            if (owned && !walker.owning()) releasedAt = now;
+            for (size_t i = 0; i < flights.size();)
+                if (flights[i].due <= now) {
+                    walker.deliver(flights[i].request, slide(flights[i].request).data(), now);
+                    flights.erase(flights.begin() + static_cast<long>(i));
+                } else ++i;
+            Request next;
+            if (!walker.makeRequest(now, &next)) continue;
+            flights.push_back({next, now + 0.1});
+            if (next.landing < 0) continue;
+            ++landings;
+            most = std::max(most, next.constraints.count());
+            if (arrival < 0) arrival = next.landing;
+            CHECK(next.landing == arrival);                     // planned once, and kept to
+            CHECK(next.landing >= next.start + 0.5 || landings > 1);  // never in the next half second
+            CHECK(next.kind == Kind::Stand);
+        }
+        CHECK(releasedAt > 0);
+        if (into) {
+            std::printf("landing: handed back %.2f s after the keys were let go (%s), %d requests into the idle pose\n", releasedAt - letGo,
+                        walker.lastRelease(), landings);
+            CHECK(landings >= 1 && most >= 3 * kJoints);  // a whole pose was asked for
+            CHECK(arrival > letGo + 0.5 && std::fabs(releasedAt - arrival) < 2 * dt);
+            CHECK(std::string(walker.lastRelease()).find("idle pose") != std::string::npos);
+            CHECK(walker.stats().landings == 1);
+        } else {
+            CHECK(landings == 0 && walker.stats().landings == 0);
+            CHECK(std::string(walker.lastRelease()) == "standing still");
+        }
+    }
+}
+
 // Out of a sprint the walk starts at the pace the game left the body at.
 static void momentum() {
     for (float pace : {0.0f, 4.0f}) {
@@ -188,6 +246,67 @@ static void momentum() {
         if (pace > 0) CHECK(request.velocity.length() > walker.tuning.forwardSpeed + 0.5f && request.velocity.z > 0);
         else CHECK(request.velocity.length() < walker.tuning.forwardSpeed);
     }
+}
+
+// Walking off to a side of ahead and then letting the side key go: the path
+// bends on to the new way, gathering its turn and easing out of it, and a
+// path laid again halfway round carries the turn on.
+static void bending() {
+    Walker walker;
+    walker.tuning.anchorSeconds = 0;
+    double now = 0;
+    const float dt = 1.0f / 60, aside = 0.785f;
+    Input input;
+    input.active = true;
+    input.move = {0, 1};
+    input.facing = aside;
+    input.aimed = true;
+    input.aim = aside;
+    struct Flight { Request request; double due; };
+    std::vector<Flight> flights;
+    std::vector<Request> bends;
+    for (int f = 0; f < 480; ++f, now += dt) {
+        if (f == 300) input.aim = 0;
+        if (walker.state() == Walker::State::Native) walker.observeNative(now, placed(standPose(), aside, {}));
+        walker.setInput(input);
+        walker.update(now);
+        for (size_t i = 0; i < flights.size();)
+            if (flights[i].due <= now) {
+                walker.deliver(flights[i].request, slide(flights[i].request).data(), now);
+                flights.erase(flights.begin() + static_cast<long>(i));
+            } else ++i;
+        Request next;
+        if (!walker.makeRequest(now, &next)) continue;
+        flights.push_back({next, now + 0.1});
+        CHECK(next.way.size() == static_cast<size_t>(kGenerated));
+        if (f < 300) CHECK(std::fabs(next.way.back() - aside) < 0.02f);  // straight on while nothing changes
+        else bends.push_back(next);
+    }
+    CHECK(bends.size() >= 2);
+    if (bends.size() < 2) return;
+    // The stand-in body keeps facing the old way, so every path sets off from it.
+    float steepest = 0, sharpest = 0;
+    for (size_t r = 0; r < bends.size(); ++r) {
+        const std::vector<float>& way = bends[r].way;
+        float before = aside, rate = (way[0] - aside) * kFps;
+        if (r == 0) CHECK(std::fabs(rate) < 0.7f);  // begun gently, not at a body's full turn
+        for (size_t f = 0; f < way.size(); ++f) {
+            const float step = (way[f] - before) * kFps;
+            CHECK(step <= 1e-4f && way[f] >= -1e-3f);  // round the short way, and never past it
+            steepest = std::max(steepest, std::fabs(step));
+            if (std::fabs(step) > std::fabs(rate)) sharpest = std::max(sharpest, std::fabs(step - rate) * kFps);
+            before = way[f], rate = step;
+        }
+        CHECK(std::fabs(way.back()) < 0.08f);  // and there within the two seconds
+        if (r == 0) continue;
+        // The turn is taken up at the rate the path before had it at by then.
+        const std::vector<float>& old = bends[r - 1].way;
+        const size_t i = static_cast<size_t>((bends[r].start - bends[r - 1].start) * kFps + 1e-3);
+        if (i == 0 || i >= old.size()) continue;
+        CHECK(std::fabs((way[0] - aside) - (old[i] - old[i - 1])) < 0.035f);
+    }
+    std::printf("bending: an eighth of a turn at %.2f rad/s at most, gathering at %.1f rad/s2 at most, over %zu paths\n", steepest, sharpest, bends.size());
+    CHECK(steepest < 1.6f && sharpest < 13.0f);
 }
 
 // Sentences: hashed, tidied, found on disk by their hash, and borrowed until they are.
@@ -372,7 +491,12 @@ static void retarget() {
     CHECK(toModel(s.rig, local.data(), &back));
     const Positions a = positionsOf(want), b = positionsOf(back);
     for (int j : {kHips, kChest, kHead, kLeftForeArm, kLeftHand, kRightHand, kLeftShin, kLeftFoot, kLeftToe, kRightShin, kRightFoot, kRightToe})
-        { if ((a[j] - b[j]).length() >= 0.02f) std::printf("joint %d off %.3f\n", j, (a[j] - b[j]).length()); CHECK((a[j] - b[j]).length() < 0.02f); }
+    {
+        // A knee all but straight is given a little more bend than it came with.
+        const float within = j == kLeftShin || j == kRightShin ? 0.03f : 0.02f;
+        if ((a[j] - b[j]).length() >= within) std::printf("joint %d off %.3f\n", j, (a[j] - b[j]).length());
+        CHECK((a[j] - b[j]).length() < within);
+    }
     for (int j : {kHips, kChest, kHead, kLeftArm, kLeftForeArm, kLeftFoot, kRightFoot}) CHECK(angleBetween(want.rot[j], back.rot[j]) < 0.03f);
     // And the skeleton really is where the model put it, in the game's axes.
     std::vector<Xform> global(count);
@@ -401,6 +525,32 @@ static void retarget() {
         CHECK((got - expect).length() < 0.02f * expect.length());
         const float calf = (global[odd.bone[thigh + 2]].pos - global[odd.bone[thigh + 1]].pos).length();
         CHECK(std::fabs(calf - odd.rest[odd.bone[thigh + 2]].pos.length()) < 0.01f * calf);
+    }
+    // A leg stretched toward and past its full length straightens by degrees
+    // and never locks: no step of the way opens the knee by much, and the
+    // knee always bends forward.
+    {
+        std::vector<Xform> pose = s.rest, g(count);
+        float before = -1, steepest = 0, straightest = 0;
+        for (int i = 0; i <= 60; ++i) {
+            Pose reach = standPose();
+            reach.root.y += -0.06f + 0.002f * static_cast<float>(i);  // hips rise 12 cm through the legs' full length
+            Pose stood = reach;
+            const Positions ground = positionsOf(standPose());
+            for (int side = 0; side < 2; ++side) solveLeg(&stood, side, ground[side ? kRightFoot : kLeftFoot]);
+            pose = s.rest;
+            CHECK(fromModel(s.rig, stood, pose.data()));
+            CHECK(skeletonGlobals(s.rig, pose.data(), g.data()));
+            const Vec3 hip = g[s.bone[kLeftLeg]].pos, knee = g[s.bone[kLeftShin]].pos, ankle = g[s.bone[kLeftFoot]].pos;
+            const float angle = std::acos(std::clamp((hip - knee).normalized().dot((ankle - knee).normalized()), -1.0f, 1.0f)) * 180 / kPi;
+            if (before >= 0) steepest = std::max(steepest, std::fabs(angle - before));
+            before = angle;
+            straightest = std::max(straightest, angle);
+            const Vec3 out = knee - (hip + ankle) * 0.5f;
+            if (angle < 178) CHECK(modelToSkyrim(out).z > 0);  // forward of the leg's line
+        }
+        std::printf("retarget: a leg pulled straight opens to %.1f degrees at most, %.1f degrees in the steepest 2 mm\n", straightest, steepest);
+        CHECK(straightest < 174 && steepest < 4.0f);
     }
     // Untouched: every translation but the body root's.
     for (int b = 0; b < count; ++b)
@@ -523,6 +673,8 @@ int main(int argc, char** argv) {
     retarget();
     carriage();
     momentum();
+    bending();
+    landing();
     prompts();
     if (failures) return std::printf("%d checks failed\n", failures), 1;
     std::printf("all core tests passed\n");

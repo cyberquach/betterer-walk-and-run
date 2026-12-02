@@ -10,8 +10,15 @@ constexpr float kFacingChange = 0.26f;     // radians
 constexpr double kMinInterval = 0.15;      // seconds between requests
 constexpr double kNativeKept = 2.2;        // seconds of the game's poses kept
 constexpr float kTurnRate = 3.5f;          // radians per second a body turns the way it is going at most
+constexpr float kTurnQuicken = 12.0f;      // radians per second, per second: how fast such a turn gathers pace at most
 constexpr float kLookAhead = 0.25f;        // seconds
 constexpr int kKeptBehind = kHistory + 8;  // frames kept behind the one shown
+constexpr float kSpinFrom = 1.05f;         // radians off the body's facing from which a walk from a stand turns on the spot first
+constexpr float kSpinDone = 0.45f;         // radians left of that turn when the body steps off
+constexpr float kSpinRate = 2.8f;          // radians per second it turns at
+constexpr float kRestStill = 0.4f;         // metres per second no joint of an idle moves at
+constexpr double kRestSettled = 0.2;       // seconds the game's pose has kept that still before it is an idle
+constexpr int kLandingHold = 10;           // frames between the poses held to after arriving
 }  // namespace
 
 long long Walker::Stream::indexAtOrAfter(double time) const {
@@ -40,6 +47,30 @@ void Walker::observeNative(double now, const Pose& pose) {
     if (!native_.empty() && (now <= native_.back().first || now - native_.back().first > 0.12)) native_.clear();
     native_.push_back({now, pose});
     while (native_.size() > 2 && now - native_[1].first > kNativeKept) native_.pop_front();
+}
+
+// A step, or the blend out of one, moves the feet faster than any idle moves
+// anything: the game's pose is taken for its idle once it has kept still.
+void Walker::observeRest(double now, const Pose& pose) {
+    const Positions joints = positionsOf(pose);
+    const double gap = now - restAt_;
+    if (gap <= 1e-5) return;
+    bool still = gap < 0.12 && finite(pose);
+    for (int j = 0; j < kJoints && still; ++j) still = (joints[j] - restJoints_[j]).length() < kRestStill * static_cast<float>(gap);
+    if (!still) restSince_ = now;
+    rest_ = pose;
+    restJoints_ = joints;
+    restAt_ = now;
+}
+
+// Whether the stand the input asks for can end in the game's idle pose: the
+// body is to be handed back, and the game is showing an idle to hand it to.
+bool Walker::landable(double now) const {
+    if (!tuning.idleInto || input_.always || tuning.standSeconds <= 0 || state_ != State::Owning) return false;
+    if (aimedVelocity().length() >= 1e-3f) return false;
+    const Kind kind = wantedKind();
+    if (kind != Kind::Stand && kind != Kind::SneakStand) return false;
+    return now - restAt_ < 0.12 && now - restSince_ >= kRestSettled && rest_.root.y > 0.5f && rest_.root.y < 1.3f;
 }
 
 // Moves the wanted speed and direction `dt` on toward the input's: the speed
@@ -92,6 +123,14 @@ Vec2 Walker::nativeVelocity() const {
     return {};
 }
 
+// How far round a turn on the spot has to go, from one heading to another:
+// the short way, but near half a turn the way it set off.
+float Walker::spinTo(float from, float to) const {
+    float turn = wrapAngle(to - from);
+    if (std::fabs(turn) > 2.5f && turn * spinSign_ < 0) turn += 2 * kPi * spinSign_;
+    return turn;
+}
+
 Vec2 Walker::wantedVelocity() const { return velocityAfter(kLookAhead); }
 
 Vec2 Walker::inputVelocity() const {
@@ -118,6 +157,7 @@ Kind Walker::wantedKind() const {
     const Vec2 goal = inputVelocity();
     const float speed = goal.length();
     const bool sneak = input_.crouched;
+    if (spinning_ && speed >= 0.15f) return sneak ? Kind::SneakTurn : Kind::Turn;
     if (speed < 0.15f) {
         const bool turning = !tuning.faceTravel && !stream_.empty() && std::fabs(wrapAngle(input_.facing - headingOf(stream_.at(stream_.last()).pose))) > 0.6f;
         if (turning) return sneak ? Kind::SneakTurn : Kind::Turn;
@@ -151,7 +191,31 @@ void Walker::update(double now) {
         wanted_.speed = carried.length() < 0.3f ? 0.0f : std::min(carried.length(), kTopSpeed);
         if (wanted_.speed > 0) wanted_.angle = std::atan2(carried.x, carried.z);
     }
-    wanted_.advance(goal, tuning, dt);
+    // A walk from a stand to somewhere far from the way the body faces turns
+    // on the spot first; the walk's own speed waits for the turn.
+    {
+        const bool have = !stream_.empty() || !native_.empty();
+        const float body = !have ? 0.0f : headingOf(stream_.empty() ? native_.back().second : stream_.sample(now));
+        const float off = goal.length() > 0.15f ? wrapAngle(std::atan2(goal.x, goal.z) - body) : 0.0f;
+        const bool paced = input_.crouched ? !input_.fast : goal.length() < tuning.runAt;  // a walk, not a run
+        if (!tuning.turnFirst || !tuning.faceTravel || !have || !paced || goal.length() <= 0.15f) {
+            spinning_ = false;
+        } else if (!spinning_) {
+            const bool stood = wanted_.speed < 0.3f && (state_ != State::Owning || velocity(now).length() < 0.3f);
+            if (stood && std::fabs(off) > kSpinFrom) {
+                spinning_ = true;
+                spinSign_ = off < 0 ? -1.0f : 1.0f;
+                ++spins_;
+            }
+        } else if (std::fabs(off) < kSpinDone) {
+            spinning_ = false;
+        }
+        if (spinning_) wanted_.speed = wanted_.speedRate = 0;
+        stats_.spinning = spinning_;
+        stats_.spins = spins_;
+    }
+    if (!spinning_) wanted_.advance(goal, tuning, dt);
+    else wanted_.angle = std::atan2(goal.x, goal.z), wanted_.angleRate = 0;
     // How fast the facing is being turned, so a steady turn (steering with
     // the mouse) can be led instead of followed. A snap of the camera is not a rate.
     const float turned = wrapAngle(input_.facing - lastFacing_);
@@ -180,12 +244,19 @@ void Walker::update(double now) {
             release("walk mode ended");
         } else if (now > stream_.end() + 0.75) {
             release("the model did not answer in time");
+        } else if (goal.length() < 1e-3f && landAt_ >= 0 && landedAt_ == landAt_ && now >= landAt_) {
+            ++stats_.landings;
+            release("standing still, in the game's idle pose");
         } else if (goal.length() < 1e-3f && stats_.generated < 0.15f) {
             if (stoodSince_ < 0) stoodSince_ = now;
-            if (!input_.always && tuning.standSeconds > 0 && now - stoodSince_ > tuning.standSeconds) release("standing still");
+            // On its way into the idle pose the body is not handed back early.
+            const bool arriving = landAt_ >= 0 && now < landAt_ + 0.5;
+            if (!arriving && !input_.always && tuning.standSeconds > 0 && now - stoodSince_ > tuning.standSeconds) release("standing still");
         } else {
             stoodSince_ = -1;
         }
+        if (goal.length() >= 1e-3f) landAt_ = landedAt_ = -1;
+        stats_.landingIn = state_ == State::Owning && landAt_ >= 0 && landedAt_ == landAt_ ? static_cast<float>(landAt_ - now) : -1.0f;
     }
 }
 
@@ -268,29 +339,88 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
     } else if (kind != anchorKind_ || (anchor->poses.size() > 1 && tuning.anchorEvery > 0 && start - anchorFrom_ > tuning.anchorEvery)) {
         beginAnchor(kind, *anchor, start, last);
     }
-    const bool holding = anchorKind_ == kind && anchor;
+    // The game's idle pose, to arrive in: once the body has come to a stand
+    // and has had the time to turn to where the character faces, and never
+    // in the next half second. From then on it is held there.
+    const bool land = !first && landable(now);
+    Pose rest = rest_;
+    rest.root.x = rest.root.z = 0;
+    const float restOwn = land ? headingOf(rest) : 0.0f;  // the idle's hips against the character's facing
+    const float restFacing = input_.facing + restOwn;
+    int landFrame = -1;
+    if (!land) {
+        landAt_ = -1;
+    } else {
+        // An arrival that no generation took the body to is planned again.
+        if (landAt_ >= 0 && landedAt_ != landAt_ && landAt_ < start + 0.5) landAt_ = -1;
+        if (landAt_ < 0) {
+            Wanted slowing = then;
+            int stopped = 0;
+            for (; stopped < 60 && slowing.speed > 0.1f; ++stopped) slowing.advance(goal, tuning, kDt);
+            const int turning = static_cast<int>(std::ceil(std::fabs(wrapAngle(restFacing - current)) / kTurnRate * kFps));
+            landAt_ = start + (std::max({stopped + 8, turning + 4, 12}) + 1) * static_cast<double>(kDt);
+        }
+        landFrame = static_cast<int>(std::max(std::llround((landAt_ - start) * kFps) - 1, 0LL));
+        if (landFrame >= kGenerated) landFrame = -1;  // further off than this generation reaches
+    }
+    request->landing = landFrame >= 0 ? landAt_ : -1;
+    const bool holding = anchorKind_ == kind && anchor && !land;
     const int size = holding ? static_cast<int>(anchor->poses.size()) : 0;
     const int between = std::max(tuning.anchorFrames, 4);
     Vec2 at = last.rootXZ();
     const int every = std::clamp(tuning.waypointFrames, 2, kGenerated);
     float travelled = 0;
+    // The way the body is going along the path, and how fast that is turning:
+    // a turn carries on at the rate the path before this one had it at by
+    // now, so a path laid again halfway round a bend does not begin it again.
+    float way = current, wayRate = 0;
+    {
+        const double into = (start - planFrom_) * kFps;
+        if (into >= 0 && into < kGenerated) {
+            const size_t i = static_cast<size_t>(into);
+            wayRate = (planWay_[i + 1] - planWay_[i]) * kFps;
+        }
+    }
+    planFrom_ = -1e9;
+    planWay_[0] = current;
     for (int f = 0; f < kGenerated; ++f) {
         then.advance(goal, tuning, kDt);
         float speed = std::max(then.speed, 0.0f);
         Vec2 velocity = Vec2{std::sin(then.angle), std::cos(then.angle)} * speed;
         const float time = (f + 1) * kDt;
-        if (tuning.faceTravel && goal.length() > 0.15f) {
-            // The body goes the way it faces, and it can only turn so fast
-            // from how it faces now: the way round is the body's own turn,
-            // not one begun while the model was still being asked, which the
-            // hips would be sent along with the body still facing the old way.
-            // What is left of the turn is slowed for.
+        float spin = 0;
+        if (spinning_ && goal.length() > 0.15f) {
+            // Turning on the spot: the hips stay where they are while the
+            // body comes round, and the walk sets off from there the way it faces.
+            const float whole = spinTo(current, std::atan2(goal.x, goal.z));
+            spin = std::clamp(whole, -kSpinRate * time, kSpinRate * time);
+            if (std::fabs(whole - spin) > kSpinDone) then.speed = then.speedRate = speed = 0;
+            way = current + spin;
+            velocity = headingDir(way) * speed;
+            planFrom_ = start;
+        } else if (tuning.faceTravel && goal.length() > 0.15f) {
+            // The body goes the way it faces, and from how it faces now it
+            // comes round to the new way along a bend: the turn gathers pace,
+            // is never faster than a body turns, and eases out as it arrives,
+            // so the hips are not pulled off to a side under a body still
+            // facing the old way. The way round is the body's own turn, not
+            // one begun while the model was still being asked. What is left
+            // of the turn is slowed for.
             const float to = std::atan2(goal.x, goal.z);
-            const float way = current + std::clamp(wrapAngle(to - current), -kTurnRate * time, kTurnRate * time);
+            const float before = way, was = wayRate, left = wrapAngle(to - before);
+            springTo(&way, &wayRate, before + left, tuning.turnHalflife, kDt);
+            float rate = wayRate;
+            if (std::fabs(rate) > std::fabs(was)) rate = std::clamp(rate, was - kTurnQuicken * kDt, was + kTurnQuicken * kDt);
+            rate = std::clamp(rate, -kTurnRate, kTurnRate);
+            if (rate != wayRate) wayRate = rate, way = before + rate * kDt;
+            // Never past the way it is turning to.
+            if ((way - before) * left > left * left) way = before + left, wayRate = 0;
             const float half = std::cos(wrapAngle(to - way) * 0.5f);
             speed = std::min(speed, goal.length() * std::max(half * half, 0.1f));
             velocity = headingDir(way) * speed;
+            planFrom_ = start;
         }
+        planWay_[static_cast<size_t>(f) + 1] = way;
         at = at + velocity * kDt;
         travelled += velocity.length() * kDt;
         // A turn is taken at a pace a body can turn at.
@@ -299,9 +429,17 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
         const float steady = 1.0f - std::clamp((std::fabs(turnRate_) - 1.0f) / 0.6f, 0.0f, 1.0f);
         // Facing the way it goes: the way the path runs at this point, and
         // standing, the way the body already faces.
-        const float ahead = tuning.faceTravel ? (goal.length() > 0.15f ? std::atan2(goal.x, goal.z) : current)
-                                              : input_.facing + turnRate_ * std::min(lead + time, 1.0f) * tuning.turnLead * steady;
-        const float turn = std::clamp(wrapAngle(ahead - current), -3.5f * time, 3.5f * time);
+        const float ahead = land ? restFacing
+                            : tuning.faceTravel ? (goal.length() > 0.15f ? std::atan2(goal.x, goal.z) : current)
+                                                : input_.facing + turnRate_ * std::min(lead + time, 1.0f) * tuning.turnLead * steady;
+        const bool bent = !land && planFrom_ == start;  // the path has a way of its own here
+        const float turn = bent ? way - current : std::clamp(wrapAngle(ahead - current), -3.5f * time, 3.5f * time);
+        if (landFrame >= 0 && f >= landFrame && (f - landFrame) % kLandingHold == 0) {
+            c.body(f, turned(rest, current + turn - restOwn, at));
+            pull = std::max(pull, tuning.anchorGuidance);
+            ++stats_.held;
+            continue;
+        }
         // A whole pose of the clip: only once the body is going at the
         // clip's speed, and never in the next half second, which is the
         // model's to get there in.
@@ -324,6 +462,7 @@ void Walker::fill(double now, long long commit, double start, const Pose* histor
         if (tuning.facePath) c.path(f, at, current + turn);
         else c.place(f, at);
     }
+    request->way.assign(planWay_.begin() + 1, planWay_.end());
     request->velocity = velocityAfter(lead + kLookAhead);
     // Standing, the hips have no path to follow but the place they are in.
     if (travelled < 0.05f && goal.length() < 1e-3f) request->velocity = {};
@@ -377,7 +516,8 @@ bool Walker::makeRequest(double now, Request* request) {
         due = (a > 1e-3f && b <= 1e-3f) || std::fabs(a - b) > std::max(range * kSpeedChange, kTopSpeed * 0.1f) ||
               (a > 0.15f && b > 0.15f && wanted.dot(asked_) < kDirectionChange * a * b) ||
               (!tuning.faceTravel && std::fabs(wrapAngle(input_.facing - askedFacing_)) > kFacingChange) ||
-              (input_.aimed && std::fabs(wrapAngle(input_.aim - askedAim_)) > kFacingChange) || wantedKind() != askedKind_;
+              (input_.aimed && std::fabs(wrapAngle(input_.aim - askedAim_)) > kFacingChange) || wantedKind() != askedKind_ ||
+              (landAt_ < 0 && landable(now));  // the game's idle has settled: the stand is generated into it
     }
     if (!due) return false;
     const double lead = std::clamp(stats_.latency * 1.25 + 0.03, 0.05, static_cast<double>(tuning.maxLead));
@@ -443,6 +583,7 @@ void Walker::deliver(const Request& request, const float* features, double now) 
     } else {
         return;
     }
+    if (request.landing >= 0) landedAt_ = request.landing;
 }
 
 void Walker::failed(const Request& request, double) {
@@ -459,6 +600,9 @@ void Walker::release(const char* why) {
     stream_ = {};
     native_.clear();
     stoodSince_ = -1;
+    landAt_ = landedAt_ = -1;
+    planFrom_ = -1e9;
+    restAt_ = -1e9;
     anchorKind_ = Kind::Count;
     lastRelease_ = why;
     ++splice_;
