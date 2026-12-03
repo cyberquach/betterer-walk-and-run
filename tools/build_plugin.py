@@ -78,10 +78,10 @@ def compiler(tool, args):
 
 
 def version():
-    """VERSION holds MAJOR.MINOR.PATCH; IW_BUILD selects the build counter."""
-    parts = (ROOT / 'VERSION').read_text().strip().split('.') + [os.environ.get('IW_BUILD', '1')]
+    """VERSION holds MAJOR.MINOR.PATCH.BUILD."""
+    parts = (ROOT / 'VERSION').read_text().strip().split('.')
     if len(parts) != 4 or not all(p.isdigit() for p in parts):
-        raise ValueError('VERSION must be MAJOR.MINOR.PATCH')
+        raise ValueError('VERSION must be MAJOR.MINOR.PATCH.BUILD')
     return parts
 
 

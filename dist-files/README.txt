@@ -26,8 +26,9 @@ each way, sneaking and stairs.
 A sentence is used once it has been turned into an embedding ("baked"). The
 mod's own sentences are baked already (SKSE/Plugins/BettererWalkAndRun/prompts).
 The Prompts page lets each sentence be edited, and a new one is baked in game,
-on the CPU, in a few thousandths of a second, by a small text encoder the mod
-comes with (SKSE/Plugins/BettererWalkAndRun/text_small, about 35 MB). It was
+on the CPU, in a few thousandths of a second, by the Llama 3 Small Text
+Encoder the mod comes with (SKSE/Plugins/BettererWalkAndRun/text_small,
+about 35 MB), a small network made by this mod. It was
 made from the encoder ARDY was trained with, a 9 GB language model, to give
 ARDY the same thing for the words movement is described with; on unusual
 words the two can differ. Until a sentence is baked its kind of movement
@@ -38,3 +39,5 @@ The log is Documents/My Games/Skyrim Special Edition/SKSE/BettererWalkAndRun.log
 Copyright (C) 2026 cyberquach. Free software under the GNU General Public
 License, version 3 or later, with no warranty.
 Licences, including the model's, are in SKSE/Plugins/BettererWalkAndRun/licenses.
+ARDY's weights: Licensed by NVIDIA Corporation under the NVIDIA Open Model
+Agreement. Built with Meta Llama 3.

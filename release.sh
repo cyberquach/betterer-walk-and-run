@@ -5,8 +5,9 @@
 #   ./release.sh            build everything and package
 #   ./release.sh --test     also run the core tests first (needs build/linux)
 #
+# The version, build number included, is the VERSION file: MAJOR.MINOR.PATCH.BUILD.
+#
 # IW_DEPS          CommonLib, MSVC and DirectML packages (see tools/build_plugin.py)
-# IW_BUILD      build number, the fourth part of the version (default 1)
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
@@ -31,7 +32,7 @@ fi
 
 echo "Building and packaging..."
 JOBS="${JOBS:-$(nproc)}" python3 tools/build_plugin.py package | grep -v '\.cc$' || true
-archive="dist/BettererWalkAndRun-$(tr -d '[:space:]' < VERSION).${IW_BUILD:-1}.zip"
+archive="dist/BettererWalkAndRun-$(tr -d '[:space:]' < VERSION).zip"
 echo
 echo "Done: $(readlink -f "$archive") ($(du -h "$archive" | cut -f1))"
 echo "In Mod Organizer 2: Install a new mod from an archive, pick that file."

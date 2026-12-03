@@ -102,5 +102,8 @@ to cyberquach.
 
 It links CommonLibSSE-NG, which is under the same licence. ARDY's source is Apache-2.0; its
 weights are licensed by NVIDIA under the NVIDIA Open Model Agreement and are
-not in this repository. See
+not in this repository. The small text encoder is the Llama 3 Small Text
+Encoder: a model made from Llama 3 has to be named starting with "Llama 3".
+Meta Llama 3 is licensed under the Meta Llama 3 Community License, Copyright ©
+Meta Platforms, Inc. All Rights Reserved. Built with Meta Llama 3. See
 `models/licenses`.

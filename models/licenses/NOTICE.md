@@ -19,18 +19,21 @@ attribution to cyberquach.
   the NVIDIA Open Model Agreement (NVIDIA-Open-Model-Agreement.txt). Exported
   to ONNX without a language encoder, the weights unchanged; graph hashes and
   the source revision are recorded in ardy_manifest.json.
-- The sentence embeddings in prompts/ are outputs of ARDY's text encoder
-  (LLM2Vec on Meta Llama 3 8B Instruct). The encoder itself
-  (text_encoder/llm2vec.onnx) is not distributed with the mod; Meta Llama 3
-  is under the Meta Llama 3 Community License and the McGill-NLP LLM2Vec
-  adapters under MIT. "Built with Meta Llama 3".
-- The small text encoder in text_small/ (text_small.onnx) is a new, much
-  smaller network trained by this project (tools/distill) to reproduce that
-  encoder's outputs as ARDY reads them. It is derived from Meta Llama 3: its
-  token table is a learned projection of Llama 3's input embeddings, it was
-  trained on the outputs of LLM2Vec on Llama 3, and tokenizer.bin is Llama 3's
-  vocabulary and merges. Meta Llama 3 Community License; the McGill-NLP
-  LLM2Vec adapters are MIT. "Built with Meta Llama 3".
+- Meta Llama 3 is licensed under the Meta Llama 3 Community License,
+  Copyright © Meta Platforms, Inc. All Rights Reserved.
+  Built with Meta Llama 3. The licence and the Meta Llama 3 Acceptable Use
+  Policy are in Llama3-LICENSE.txt. LLM2Vec (McGill NLP) is MIT
+  (LLM2Vec-LICENSE).
+- The Llama 3 Small Text Encoder (text_small/text_small.onnx) is a new, much
+  smaller network trained by this project (tools/distill) to reproduce the
+  outputs of ARDY's text encoder
+  (LLM2Vec on Meta Llama 3 8B Instruct) as ARDY reads them. It is derived from
+  Meta Llama 3: its token table is a learned projection of Llama 3's input
+  embeddings, it was trained on the outputs of LLM2Vec on Llama 3, and
+  tokenizer.bin is Llama 3's vocabulary and merges.
+- The sentence embeddings in prompts/ are outputs of ARDY's text encoder,
+  LLM2Vec on Meta Llama 3 8B Instruct. That encoder is not distributed with
+  this mod.
 - ONNX Runtime 1.24.4, Microsoft, MIT (ONNXRuntime-LICENSE.txt and
   ONNXRuntime-ThirdPartyNotices.txt).
 - DirectML 1.15.4, Microsoft software licence (DirectML-LICENSE.txt).
